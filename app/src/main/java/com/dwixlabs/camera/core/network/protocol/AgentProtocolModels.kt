@@ -77,6 +77,17 @@ data class DeviceStatusSyncDto(
 data class PairingClaimRequestDto(
     val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
     val pairingCode: String,
+    // Opsional: kalau operator hanya mengetik kode (tanpa QR), gateway mencari sesi lewat hash kode.
+    val pairingId: String? = null,
+    val deviceProfile: DeviceRegistrationDto,
+)
+
+/** Flow B: Agent membuat sesi + kode, lalu Controller memasukkan kode itu. Profil perangkat wajib ikut. */
+@Serializable
+data class AgentPairingSessionCreateDto(
+    val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
+    val pairingId: String,
+    val pairingCodeHash: String,
     val deviceProfile: DeviceRegistrationDto,
 )
 

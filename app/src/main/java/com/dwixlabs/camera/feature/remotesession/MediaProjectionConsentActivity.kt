@@ -32,6 +32,11 @@ class MediaProjectionConsentActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             DwixAgentForegroundService.start(this, "SCREEN")
             lifecycleScope.launch {
+                // startForegroundService bersifat async; getMediaProjection butuh FGS tipe mediaProjection sudah aktif.
+                if (!DwixAgentForegroundService.awaitRunning()) {
+                    finish()
+                    return@launch
+                }
                 webRtcManager.startAuthorizedScreenShareSession(
                     request = RtcSessionRequestDto(
                         sessionId = pendingSessionId,

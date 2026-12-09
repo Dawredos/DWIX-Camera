@@ -182,8 +182,12 @@ class CameraViewModel @Inject constructor(
     fun selectMode(mode: CameraCaptureMode) {
         if (uiState.value.isRecordingVideo) return
         ephemeral.update { it.copy(captureMode = mode) }
+        val settings = uiState.value.settings
         if (mode == CameraCaptureMode.SQUARE) {
             viewModelScope.launch { cameraSettingsRepository.setAspectRatio(CameraAspectRatio.RATIO_1_1) }
+        } else if (settings.aspectRatio == CameraAspectRatio.RATIO_1_1) {
+            // Keluar dari mode kotak: kembalikan rasio, kalau tidak foto/video tetap 1:1.
+            viewModelScope.launch { cameraSettingsRepository.setAspectRatio(CameraAspectRatio.RATIO_4_3) }
         }
     }
 

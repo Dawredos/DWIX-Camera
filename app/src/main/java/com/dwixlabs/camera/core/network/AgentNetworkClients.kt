@@ -7,7 +7,7 @@ import com.dwixlabs.camera.core.network.protocol.DeviceRegistrationDto
 import com.dwixlabs.camera.core.network.protocol.DeviceStatusSyncDto
 import com.dwixlabs.camera.core.network.protocol.IceServersResponseDto
 import com.dwixlabs.camera.core.network.protocol.PairingClaimRequestDto
-import com.dwixlabs.camera.core.network.protocol.PairingSessionCreateRequestDto
+import com.dwixlabs.camera.core.network.protocol.AgentPairingSessionCreateDto
 import com.dwixlabs.camera.core.network.protocol.ProtocolConstants
 import com.dwixlabs.camera.core.network.protocol.WebSocketFrameDto
 import com.dwixlabs.camera.domain.model.OperatingMode
@@ -77,7 +77,7 @@ class AgentAuthInterceptor @Inject constructor(
 
 interface AgentApiService {
     @POST("pairing/sessions")
-    suspend fun createPairingSession(@Body body: PairingSessionCreateRequestDto): retrofit2.Response<Unit>
+    suspend fun createPairingSession(@Body body: AgentPairingSessionCreateDto): retrofit2.Response<Unit>
 
     @POST("pairing/claim")
     suspend fun claimPairing(@Body body: PairingClaimRequestDto): retrofit2.Response<DeviceRegistrationDto>
@@ -129,6 +129,7 @@ class AgentWebSocketClient @Inject constructor(
     private var shouldRun = false
     private var reconnectAttempt = 0
     private var operatingMode = OperatingMode.BALANCED
+    private var helloDeviceId: String? = null
 
     fun isGatewayConfigured(): Boolean =
         BuildConfig.WEBSOCKET_URL.startsWith("wss://") && !BuildConfig.WEBSOCKET_URL.contains(".invalid")
@@ -140,13 +141,19 @@ class AgentWebSocketClient @Inject constructor(
         }
     }
 
-    fun connect() {
+    /** [deviceId] wajib: gateway memakainya untuk mengenali koneksi ini sebagai Agent milik perangkat tersebut. */
+    fun connect(deviceId: String) {
         if (!isGatewayConfigured() || !tokenProvider.isFirebaseReady) {
             _state.value = AgentSocketState.UNCONFIGURED
             return
         }
+        val changed = helloDeviceId != null && helloDeviceId != deviceId
+        helloDeviceId = deviceId
         shouldRun = true
-        if (_state.value == AgentSocketState.CONNECTED || _state.value == AgentSocketState.CONNECTING) return
+        if (_state.value == AgentSocketState.CONNECTED || _state.value == AgentSocketState.CONNECTING) {
+            if (changed) socket?.close(1000, "Rebind device") // akan tersambung ulang dengan deviceId baru
+            return
+        }
         openSocket()
     }
 
@@ -181,7 +188,10 @@ class AgentWebSocketClient @Inject constructor(
                 override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                     reconnectAttempt = 0
                     _state.value = AgentSocketState.CONNECTED
-                    sendFrame("AUTH_HELLO", """{"role":"AGENT","protocolVersion":"${ProtocolConstants.PROTOCOL_VERSION}"}""")
+                    sendFrame(
+                        "AUTH_HELLO",
+                        """{"role":"AGENT","protocolVersion":"${ProtocolConstants.PROTOCOL_VERSION}","deviceId":"${helloDeviceId.orEmpty()}"}""",
+                    )
                     restartKeepalive()
                 }
 
@@ -191,10 +201,12 @@ class AgentWebSocketClient @Inject constructor(
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    handleRevokedClose(code)
                     webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    handleRevokedClose(code)
                     scheduleReconnect()
                 }
 
@@ -202,6 +214,20 @@ class AgentWebSocketClient @Inject constructor(
                     scheduleReconnect()
                 }
             },
+        )
+    }
+
+    /** Gateway menutup dengan 4403 jika perangkat sudah di-revoke: berhenti mencoba dan beri tahu repository. */
+    private fun handleRevokedClose(code: Int) {
+        if (code != CLOSE_DEVICE_REVOKED) return
+        shouldRun = false
+        _incomingFrames.tryEmit(
+            WebSocketFrameDto(
+                eventType = "DEVICE_REVOKED",
+                messageId = UUID.randomUUID().toString(),
+                timestamp = System.currentTimeMillis(),
+                payloadJson = "{}",
+            ),
         )
     }
 
@@ -220,6 +246,10 @@ class AgentWebSocketClient @Inject constructor(
             delay(delayMs)
             if (shouldRun && isActive) openSocket()
         }
+    }
+
+    private companion object {
+        const val CLOSE_DEVICE_REVOKED = 4403
     }
 
     private fun restartKeepalive() {

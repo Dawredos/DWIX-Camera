@@ -39,15 +39,23 @@ class DwixAgentMessagingService : FirebaseMessagingService() {
         val data = message.data
         val type = data["type"] ?: return
         scope.launch {
-            when (type) {
-                "WAKE_FOR_COMMAND" -> companionRepository.syncTelemetryNow()
-                "DEVICE_REVOKED" -> companionRepository.revokeLocally()
-                "COMMAND_DISPATCH" -> {
-                    val payload = data["payload"] ?: return@launch
-                    val envelope = runCatching {
-                        json.decodeFromString<CommandRequestEnvelopeDto>(payload)
-                    }.getOrNull() ?: return@launch
-                    companionRepository.handleIncomingCommand(envelope)
+            runCatching {
+                when (type) {
+                    // Gateway menyimpan command di antrean sampai Agent tersambung: sambungkan WebSocket dulu.
+                    "WAKE_FOR_COMMAND" -> {
+                        companionRepository.ensureConnected()
+                        companionRepository.syncTelemetryNow()
+                    }
+                    "PAIRING_COMPLETED" -> companionRepository.onPairingCompleted(
+                        deviceId = data["deviceId"],
+                        pairingId = data["pairingId"],
+                    )
+                    "DEVICE_REVOKED" -> companionRepository.revokeLocally()
+                    "COMMAND_DISPATCH" -> {
+                        val payload = data["payload"] ?: return@runCatching
+                        val envelope = json.decodeFromString<CommandRequestEnvelopeDto>(payload)
+                        companionRepository.handleIncomingCommand(envelope)
+                    }
                 }
             }
         }

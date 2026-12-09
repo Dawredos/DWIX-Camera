@@ -15,6 +15,7 @@ import com.dwixlabs.camera.core.network.protocol.RtcSdpDto
 import com.dwixlabs.camera.core.network.protocol.RtcSessionDecisionDto
 import com.dwixlabs.camera.core.network.protocol.RtcSessionEndDto
 import com.dwixlabs.camera.core.network.protocol.RtcSessionRequestDto
+import com.dwixlabs.camera.core.service.DwixAgentForegroundService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,35 +80,35 @@ class AgentWebRtcManager @Inject constructor(
     init {
         scope.launch {
             webSocketClient.incomingFrames.collect { frame ->
-                when (frame.eventType) {
-                    "RTC_ANSWER" -> {
-                        val sdp = runCatching { json.decodeFromString<RtcSdpDto>(frame.payloadJson) }.getOrNull()
-                            ?: return@collect
-                        if (sdp.sessionId == _activeSession.value.sessionId) {
-                            peerConnection?.setRemoteDescription(simpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, sdp.sdp))
-                        }
-                    }
-                    "RTC_ICE_CANDIDATE" -> {
-                        val ice = runCatching { json.decodeFromString<RtcIceCandidateDto>(frame.payloadJson) }.getOrNull()
-                            ?: return@collect
-                        if (ice.sessionId == _activeSession.value.sessionId) {
-                            peerConnection?.addIceCandidate(IceCandidate(ice.sdpMid, ice.sdpMLineIndex, ice.candidate))
-                        }
-                    }
-                    "RTC_QUALITY_UPDATE" -> {
-                        val q = runCatching { json.decodeFromString<RtcQualityUpdateDto>(frame.payloadJson) }.getOrNull()
-                            ?: return@collect
-                        if (q.sessionId == _activeSession.value.sessionId) {
-                            applyBitrateLimit(q.maxBitrateKbps)
-                        }
-                    }
-                    "RTC_SESSION_END" -> {
-                        val end = runCatching { json.decodeFromString<RtcSessionEndDto>(frame.payloadJson) }.getOrNull()
-                            ?: return@collect
-                        if (end.sessionId == _activeSession.value.sessionId) {
-                            stopSession(end.reason)
-                        }
-                    }
+                runCatching { handleSignalingFrame(frame) }
+            }
+        }
+    }
+
+    private fun handleSignalingFrame(frame: com.dwixlabs.camera.core.network.protocol.WebSocketFrameDto) {
+        when (frame.eventType) {
+            "RTC_ANSWER" -> {
+                val sdp = runCatching { json.decodeFromString<RtcSdpDto>(frame.payloadJson) }.getOrNull() ?: return
+                if (sdp.sessionId == _activeSession.value.sessionId) {
+                    peerConnection?.setRemoteDescription(simpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, sdp.sdp))
+                }
+            }
+            "RTC_ICE_CANDIDATE" -> {
+                val ice = runCatching { json.decodeFromString<RtcIceCandidateDto>(frame.payloadJson) }.getOrNull() ?: return
+                if (ice.sessionId == _activeSession.value.sessionId) {
+                    peerConnection?.addIceCandidate(IceCandidate(ice.sdpMid, ice.sdpMLineIndex, ice.candidate))
+                }
+            }
+            "RTC_QUALITY_UPDATE" -> {
+                val q = runCatching { json.decodeFromString<RtcQualityUpdateDto>(frame.payloadJson) }.getOrNull() ?: return
+                if (q.sessionId == _activeSession.value.sessionId) {
+                    applyBitrateLimit(q.maxBitrateKbps)
+                }
+            }
+            "RTC_SESSION_END" -> {
+                val end = runCatching { json.decodeFromString<RtcSessionEndDto>(frame.payloadJson) }.getOrNull() ?: return
+                if (end.sessionId == _activeSession.value.sessionId) {
+                    stopSession(end.reason)
                 }
             }
         }
@@ -180,6 +181,8 @@ class AgentWebRtcManager @Inject constructor(
         peerConnection?.dispose()
         peerConnection = null
         _activeSession.value = ActiveAgentMediaSession(statusNote = "Session ended ($reason)")
+        // Notifikasi "sesi aktif" tidak boleh tersisa setelah sesi selesai. Saat REPLACED, service baru saja dinyalakan untuk sesi pengganti.
+        if (reason != "REPLACED") runCatching { DwixAgentForegroundService.stop(context) }
     }
 
     private suspend fun startSessionWithCapturer(
@@ -277,7 +280,7 @@ class AgentWebRtcManager @Inject constructor(
         return Result.success(Unit)
     }
 
-    private fun rejectRequest(request: RtcSessionRequestDto, reason: String) {
+    fun rejectRequest(request: RtcSessionRequestDto, reason: String) {
         webSocketClient.sendFrame(
             "RTC_SESSION_REJECTED",
             json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = false, reason = reason)),
@@ -324,7 +327,26 @@ class AgentWebRtcManager @Inject constructor(
         val chosen = deviceNames.firstOrNull {
             if (preferFront) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it)
         } ?: deviceNames.firstOrNull() ?: return null
-        return enumerator.createCapturer(chosen, null)
+        return enumerator.createCapturer(
+            chosen,
+            object : CameraVideoCapturer.CameraEventsHandler {
+                override fun onCameraError(errorDescription: String?) {
+                    stopSession("CAMERA_ERROR")
+                }
+
+                override fun onCameraDisconnected() {
+                    stopSession("CAMERA_DISCONNECTED")
+                }
+
+                override fun onCameraFreezed(errorDescription: String?) {
+                    stopSession("CAMERA_FROZEN")
+                }
+
+                override fun onCameraOpening(cameraName: String?) = Unit
+                override fun onFirstFrameAvailable() = Unit
+                override fun onCameraClosed() = Unit
+            },
+        )
     }
 
     private fun getOrCreateEgl(): EglBase = eglBase ?: EglBase.create().also { eglBase = it }

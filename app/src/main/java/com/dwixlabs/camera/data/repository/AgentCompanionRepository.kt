@@ -25,15 +25,18 @@ import com.dwixlabs.camera.core.network.protocol.DeviceRegistrationDto
 import com.dwixlabs.camera.core.network.protocol.DeviceStatusSyncDto
 import com.dwixlabs.camera.core.network.protocol.LocationUpdateDto
 import com.dwixlabs.camera.core.network.protocol.PairingClaimRequestDto
-import com.dwixlabs.camera.core.network.protocol.PairingSessionCreateRequestDto
+import com.dwixlabs.camera.core.network.protocol.AgentPairingSessionCreateDto
 import com.dwixlabs.camera.core.network.protocol.ProtocolConstants
 import com.dwixlabs.camera.core.network.protocol.RtcSessionRequestDto
 import com.dwixlabs.camera.core.security.AgentKeystoreManager
+import com.dwixlabs.camera.core.service.AppForegroundTracker
 import com.dwixlabs.camera.core.service.DwixAgentForegroundService
+import com.dwixlabs.camera.core.notifications.DwixNotificationListenerService
 import com.dwixlabs.camera.core.webrtc.AgentWebRtcManager
 import com.dwixlabs.camera.feature.remotesession.MediaProjectionConsentActivity
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.messaging.FirebaseMessaging
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +85,10 @@ class AgentCompanionRepository @Inject constructor(
     private val commandDao: AgentCommandDao,
     private val json: Json,
 ) {
+    private companion object {
+        const val SCREEN_CONSENT_CHANNEL = "dwix_agent_screen_consent"
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _lastTelemetry = MutableStateFlow<DeviceStatusSyncDto?>(null)
@@ -95,9 +102,8 @@ class AgentCompanionRepository @Inject constructor(
     val bindingFlow: Flow<AgentBinding?> = preferencesDataStore.encryptedBinding.map { encrypted ->
         if (encrypted == null) return@map null
         val raw = keystoreManager.decrypt(encrypted) ?: return@map null
-        runCatching { json.decodeFromString<AgentBinding>(raw) }.getOrNull()?.takeIf {
-            System.currentTimeMillis() < it.sessionExpiresAt
-        }
+        // Sesi Firebase diperbarui otomatis lewat refresh token, jadi pairing tidak boleh hilang sendiri setelah 24 jam.
+        runCatching { json.decodeFromString<AgentBinding>(raw) }.getOrNull()
     }
 
     init {
@@ -140,7 +146,7 @@ class AgentCompanionRepository @Inject constructor(
         }
         val deviceId = getOrCreateDeviceId()
         val now = System.currentTimeMillis()
-        val expiresAt = now + 24 * 60 * 60 * 1000L
+        val expiresAt = now + 365L * 24 * 60 * 60 * 1000L
 
         val (uid, isLocal) = if (tokenProvider.isFirebaseReady) {
             val res = runCatching {
@@ -175,6 +181,67 @@ class AgentCompanionRepository @Inject constructor(
         preferencesDataStore.saveEncryptedBinding(null)
     }
 
+    private suspend fun fetchFcmToken(): String? {
+        if (!tokenProvider.isFirebaseReady) return null
+        return runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+    }
+
+    private suspend fun buildProfile(binding: AgentBinding, name: String, now: Long): DeviceRegistrationDto =
+        DeviceRegistrationDto(
+            deviceId = binding.deviceId,
+            ownerUid = binding.ownerUid,
+            customName = name,
+            manufacturer = Build.MANUFACTURER ?: "Android",
+            model = Build.MODEL ?: "Device",
+            androidVersion = Build.VERSION.RELEASE ?: "15",
+            sdkInt = Build.VERSION.SDK_INT,
+            agentAppVersion = BuildConfig.VERSION_NAME,
+            fcmToken = fetchFcmToken(),
+            capabilities = listOf("STATUS", "NOTIFICATIONS", "LOCATION", "GALLERY_SYNC", "CAMERA", "SCREEN_MIRROR"),
+            authorizationState = "AUTHORIZED",
+            devicePublicKey = keystoreManager.getOrCreateDevicePublicKeyBase64(),
+            pairedAt = now,
+            lastSyncAt = now,
+        )
+
+    /** Menyambungkan WebSocket ke gateway bila perangkat sudah dipasangkan. Aman dipanggil berulang. */
+    suspend fun ensureConnected() {
+        val binding = getActiveBinding() ?: return
+        if (binding.isLocalOnly || !binding.isPaired || binding.isRevoked) return
+        if (!webSocketClient.isGatewayConfigured()) return
+        webSocketClient.connect(binding.deviceId)
+    }
+
+    /** Alur B: Controller sudah mengonfirmasi kode dari Agent. Gateway mengirim FCM PAIRING_COMPLETED. */
+    suspend fun onPairingCompleted(deviceId: String?, pairingId: String?) {
+        val binding = getActiveBinding() ?: return
+        if (binding.isLocalOnly || binding.isRevoked) return
+        val updated = binding.copy(
+            deviceId = deviceId?.takeIf { it == binding.deviceId } ?: binding.deviceId,
+            isPaired = true,
+            activePairingCode = null,
+            pairingExpiresAt = null,
+        )
+        saveBinding(updated)
+        webSocketClient.connect(updated.deviceId)
+        syncTelemetryNow()
+    }
+
+    /** Dipanggil saat user kembali ke app: kalau Controller sudah mengonfirmasi, sambungkan. */
+    suspend fun refreshPairingState() {
+        val binding = getActiveBinding() ?: return
+        if (binding.isLocalOnly || binding.isPaired || binding.isRevoked || !tokenProvider.isFirebaseReady) return
+        val doc = runCatching {
+            FirebaseFirestore.getInstance()
+                .collection("users").document(binding.ownerUid)
+                .collection("devices").document(binding.deviceId)
+                .get().await()
+        }.getOrNull() ?: return
+        if (doc.exists() && doc.getString("authorizationState") == "AUTHORIZED") {
+            onPairingCompleted(binding.deviceId, null)
+        }
+    }
+
     suspend fun generateAgentPairingCode(): Result<AgentBinding> {
         val binding = getActiveBinding() ?: return Result.failure(IllegalStateException("Sign in first."))
         val code = AgentPairingCodeUtils.generateFormattedCode()
@@ -183,17 +250,18 @@ class AgentCompanionRepository @Inject constructor(
         val expiresAt = now + ProtocolConstants.PAIRING_TTL_MILLIS
 
         if (webSocketClient.isGatewayConfigured() && !binding.isLocalOnly) {
-            runCatching {
+            // Kode hanya berguna kalau gateway benar-benar menyimpannya, jadi kegagalan harus terlihat.
+            val response = runCatching {
                 apiService.createPairingSession(
-                    PairingSessionCreateRequestDto(
+                    AgentPairingSessionCreateDto(
                         pairingId = UUID.randomUUID().toString(),
                         pairingCodeHash = keystoreManager.sha256Hex(normalized),
-                        controllerNonce = UUID.randomUUID().toString(),
-                        targetCustomName = binding.deviceCustomName,
-                        createdAt = now,
-                        expiresAt = expiresAt,
+                        deviceProfile = buildProfile(binding, binding.deviceCustomName, now),
                     ),
                 )
+            }.getOrElse { return Result.failure(it) }
+            if (!response.isSuccessful) {
+                return Result.failure(IllegalStateException("Gateway menolak pembuatan kode (${response.code()})."))
             }
         }
 
@@ -213,22 +281,7 @@ class AgentCompanionRepository @Inject constructor(
         val normalized = AgentPairingCodeUtils.normalize(rawCode)
         val finalName = customName.trim().ifBlank { binding.deviceCustomName }
         val now = System.currentTimeMillis()
-
-        val profile = DeviceRegistrationDto(
-            deviceId = binding.deviceId,
-            ownerUid = binding.ownerUid,
-            customName = finalName,
-            manufacturer = Build.MANUFACTURER ?: "Android",
-            model = Build.MODEL ?: "Device",
-            androidVersion = Build.VERSION.RELEASE ?: "15",
-            sdkInt = Build.VERSION.SDK_INT,
-            agentAppVersion = BuildConfig.VERSION_NAME,
-            capabilities = listOf("STATUS", "NOTIFICATIONS", "LOCATION", "GALLERY_SYNC", "CAMERA", "SCREEN_MIRROR"),
-            authorizationState = "AUTHORIZED",
-            devicePublicKey = keystoreManager.getOrCreateDevicePublicKeyBase64(),
-            pairedAt = now,
-            lastSyncAt = now,
-        )
+        val profile = buildProfile(binding, finalName, now)
 
         var pairedRemote = false
         if (webSocketClient.isGatewayConfigured() && !binding.isLocalOnly) {
@@ -263,8 +316,8 @@ class AgentCompanionRepository @Inject constructor(
             pairingExpiresAt = null,
         )
         saveBinding(updated)
-        if (!updated.isLocalOnly) {
-            webSocketClient.connect()
+        if (!updated.isLocalOnly && updated.isPaired) {
+            webSocketClient.connect(updated.deviceId)
         }
         return Result.success(updated)
     }
@@ -399,6 +452,19 @@ class AgentCompanionRepository @Inject constructor(
                     },
                 )
             }
+            AgentCommandType.SYNC_NOTIFICATIONS -> {
+                val listener = DwixNotificationListenerService.instance
+                if (listener == null) {
+                    reportCommandStatus(
+                        envelope,
+                        AgentCommandStatus.FAILED,
+                        error = CommandErrorDto("NOTIFICATION_ACCESS_DISABLED", "Notification access is not enabled on this device.", false),
+                    )
+                } else {
+                    val sent = runCatching { listener.syncActiveNotifications() }.getOrDefault(0)
+                    reportCommandStatus(envelope, AgentCommandStatus.COMPLETED, CommandResultDto("$sent notifications synced"))
+                }
+            }
             AgentCommandType.REVOKE_DEVICE -> {
                 revokeLocally()
                 reportCommandStatus(envelope, AgentCommandStatus.COMPLETED, CommandResultDto("Device authorization revoked"))
@@ -428,9 +494,41 @@ class AgentCompanionRepository @Inject constructor(
                     putExtra(MediaProjectionConsentActivity.EXTRA_SESSION_ID, request.sessionId)
                     putExtra(MediaProjectionConsentActivity.EXTRA_DEVICE_ID, request.deviceId)
                 }
-                context.startActivity(intent)
+                if (AppForegroundTracker.isForeground) {
+                    context.startActivity(intent)
+                } else {
+                    // Android 10+ memblokir activity dari background: minta pemilik menekan notifikasi persetujuan.
+                    postScreenConsentNotification(intent)
+                }
             }
         }
+    }
+
+    private fun postScreenConsentNotification(intent: Intent) {
+        val mgr = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+        mgr.createNotificationChannel(
+            android.app.NotificationChannel(
+                SCREEN_CONSENT_CHANNEL,
+                "Permintaan berbagi layar",
+                android.app.NotificationManager.IMPORTANCE_HIGH,
+            ),
+        )
+        val pending = android.app.PendingIntent.getActivity(
+            context,
+            1001,
+            intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = androidx.core.app.NotificationCompat.Builder(context, SCREEN_CONSENT_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle("Controller meminta berbagi layar")
+            .setContentText("Ketuk untuk menyetujui atau menolak.")
+            .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setTimeoutAfter(60_000L)
+            .setContentIntent(pending)
+            .build()
+        runCatching { mgr.notify(1001, notification) }
     }
 
     private suspend fun reportCommandStatus(

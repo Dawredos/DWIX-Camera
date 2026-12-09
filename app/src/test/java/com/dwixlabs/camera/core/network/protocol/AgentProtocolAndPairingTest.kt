@@ -69,4 +69,36 @@ class AgentProtocolAndPairingTest {
         )
         assertEquals(media, json.decodeFromString<GalleryMediaMetadataDto>(json.encodeToString(media)))
     }
+
+    @Test
+    fun `agent pairing session body carries profile and hash for gateway flow B`() {
+        val dto = AgentPairingSessionCreateDto(
+            pairingId = "p1",
+            pairingCodeHash = "a".repeat(64),
+            deviceProfile = DeviceRegistrationDto(
+                deviceId = "dev-1", ownerUid = "uid", customName = "HP", manufacturer = "X", model = "Y",
+                androidVersion = "15", sdkInt = 35, agentAppVersion = "1.0", fcmToken = "tok",
+                authorizationState = "AUTHORIZED", devicePublicKey = "key", pairedAt = 1L,
+            ),
+        )
+        val text = json.encodeToString(dto)
+        assertTrue(text.contains("\"deviceProfile\""))
+        assertTrue(text.contains("\"pairingCodeHash\""))
+        assertTrue(text.contains("\"fcmToken\":\"tok\""))
+    }
+
+    @Test
+    fun `claim request omits pairingId when null`() {
+        val text = json.encodeToString(
+            PairingClaimRequestDto(
+                pairingCode = "9K4M2P7Q",
+                deviceProfile = DeviceRegistrationDto(
+                    deviceId = "d", ownerUid = "u", customName = "n", manufacturer = "m", model = "m",
+                    androidVersion = "15", sdkInt = 35, agentAppVersion = "1", authorizationState = "AUTHORIZED",
+                    devicePublicKey = "k", pairedAt = 1L,
+                ),
+            ),
+        )
+        assertFalse(text.contains("pairingId"))
+    }
 }

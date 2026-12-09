@@ -47,6 +47,16 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var cameraSettingsRepository: CameraSettingsRepository
 
+    override fun onStart() {
+        super.onStart()
+        com.dwixlabs.camera.core.service.AppForegroundTracker.onActivityStarted()
+    }
+
+    override fun onStop() {
+        com.dwixlabs.camera.core.service.AppForegroundTracker.onActivityStopped()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

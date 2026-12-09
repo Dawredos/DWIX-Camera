@@ -15,6 +15,11 @@ import androidx.core.app.ServiceCompat
 import com.dwixlabs.camera.R
 import com.dwixlabs.camera.core.webrtc.AgentWebRtcManager
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
@@ -52,7 +57,13 @@ class DwixAgentForegroundService : Service() {
             buildNotification(sessionType),
             fgType,
         )
+        _running.value = true
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        _running.value = false
+        super.onDestroy()
     }
 
     private fun buildNotification(sessionType: String): Notification {
@@ -91,6 +102,17 @@ class DwixAgentForegroundService : Service() {
         private const val NOTIFICATION_ID = 4401
         const val ACTION_STOP_SESSION = "com.dwixlabs.camera.action.STOP_REMOTE_SESSION"
         const val EXTRA_SESSION_TYPE = "extra_session_type"
+
+        private val _running = MutableStateFlow(false)
+        val running: StateFlow<Boolean> = _running.asStateFlow()
+
+        /** startForegroundService() bersifat asinkron; tunggu sampai notifikasi benar-benar tampil sebelum membuka kamera/proyeksi. */
+        suspend fun awaitRunning(timeoutMs: Long = 3_000L): Boolean =
+            withTimeoutOrNull(timeoutMs) { running.first { it } } == true
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, DwixAgentForegroundService::class.java))
+        }
 
         fun start(context: Context, sessionType: String) {
             val intent = Intent(context, DwixAgentForegroundService::class.java).apply {
