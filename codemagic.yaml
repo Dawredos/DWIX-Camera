@@ -2,10 +2,10 @@
 # Start build manual: Start new build -> pilih branch & workflow.
 #
 # Gateway DIPAKAI BERSAMA dengan DWIX Remote Controller (satu Worker Cloudflare).
-# Rahasia (TURN, keystore) jangan ditulis di file ini: simpan di Codemagic
-# -> Teams/App -> Environment variables -> group "dwix_secrets".
-#   Isi group: TURN_URL, TURN_USERNAME, TURN_CREDENTIAL (opsional)
-#              GOOGLE_SERVICES_JSON_BASE64  (google-services.json milik com.dwixlabs.camera, di-base64)
+# Tanpa group (group Codemagic butuh langganan):
+# - app/google-services.json milik com.dwixlabs.camera DI-COMMIT di repo (bukan rahasia).
+#   Alternatif: isi env var GOOGLE_SERVICES_JSON_BASE64 di app settings, nanti menimpa file repo.
+# - TURN sengaja tidak ditulis di sini (repo publik). Isi lewat Environment variables di app settings Codemagic bila perlu.
 
 workflows:
   android-debug:
@@ -14,8 +14,6 @@ workflows:
     max_build_duration: 30
     environment:
       java: 17
-      groups:
-        - dwix_secrets
       vars:
         GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
         WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
@@ -38,9 +36,8 @@ workflows:
 
           if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-          else
-            echo "PERINGATAN: GOOGLE_SERVICES_JSON_BASE64 kosong. APK tetap jadi, tapi tanpa Firebase (mode lokal)."
           fi
+          [ -f app/google-services.json ] || echo "PERINGATAN: app/google-services.json tidak ada. APK tetap jadi, tapi tanpa Firebase (mode lokal)."
 
       - name: Ensure Gradle Wrapper exists
         script: |
@@ -71,8 +68,6 @@ workflows:
       # dengan reference name "dwix_keystore" (atau ganti nama di bawah).
       android_signing:
         - dwix_keystore
-      groups:
-        - dwix_secrets
       vars:
         GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
         WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
@@ -85,7 +80,7 @@ workflows:
         script: |
           [ -n "${CM_KEYSTORE_PATH:-}" ] || { echo "Keystore dwix_keystore belum terpasang"; exit 1; }
           [ -n "${GATEWAY_BASE_URL:-}" ] && [ -n "${WEBSOCKET_URL:-}" ] || { echo "GATEWAY_BASE_URL / WEBSOCKET_URL belum diisi"; exit 1; }
-          [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ] || { echo "GOOGLE_SERVICES_JSON_BASE64 belum diisi (group dwix_secrets)"; exit 1; }
+          [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ] || [ -f app/google-services.json ] || { echo "app/google-services.json belum ada di repo"; exit 1; }
 
       - name: Configure local.properties, signing.properties & Firebase config
         script: |
@@ -99,7 +94,9 @@ workflows:
             [ -n "${TURN_CREDENTIAL:-}" ] && echo "TURN_CREDENTIAL=$TURN_CREDENTIAL"
           } > local.properties
 
-          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          fi
 
           {
             echo "storeFile=$CM_KEYSTORE_PATH"
