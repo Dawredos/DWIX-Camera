@@ -130,6 +130,8 @@ dependencies {
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.camera.extensions)
+    // CameraX mengekspos ListenableFuture di API publiknya; kompilator Kotlin butuh class-nya di classpath.
+    implementation(libs.guava)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
