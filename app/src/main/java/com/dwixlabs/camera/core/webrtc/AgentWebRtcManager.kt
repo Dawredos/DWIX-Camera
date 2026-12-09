@@ -1,0 +1,356 @@
+package com.dwixlabs.camera.core.webrtc
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjection
+import androidx.core.content.ContextCompat
+import com.dwixlabs.camera.BuildConfig
+import com.dwixlabs.camera.core.network.AgentApiService
+import com.dwixlabs.camera.core.network.AgentWebSocketClient
+import com.dwixlabs.camera.core.network.protocol.RtcIceCandidateDto
+import com.dwixlabs.camera.core.network.protocol.RtcQualityUpdateDto
+import com.dwixlabs.camera.core.network.protocol.RtcSdpDto
+import com.dwixlabs.camera.core.network.protocol.RtcSessionDecisionDto
+import com.dwixlabs.camera.core.network.protocol.RtcSessionEndDto
+import com.dwixlabs.camera.core.network.protocol.RtcSessionRequestDto
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoCapturer
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class ActiveAgentMediaSession(
+    val isActive: Boolean = false,
+    val sessionId: String? = null,
+    val deviceId: String? = null,
+    val sessionType: String? = null, // CAMERA | SCREEN
+    val cameraLens: String = "REAR",
+    val statusNote: String = "No active remote media session",
+)
+
+@Singleton
+class AgentWebRtcManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val webSocketClient: AgentWebSocketClient,
+    private val apiService: AgentApiService,
+    private val json: Json,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _activeSession = MutableStateFlow(ActiveAgentMediaSession())
+    val activeSession: StateFlow<ActiveAgentMediaSession> = _activeSession.asStateFlow()
+
+    private var eglBase: EglBase? = null
+    private var factory: PeerConnectionFactory? = null
+    private var peerConnection: PeerConnection? = null
+    private var videoCapturer: VideoCapturer? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var videoSource: VideoSource? = null
+    private var videoTrack: VideoTrack? = null
+
+    init {
+        scope.launch {
+            webSocketClient.incomingFrames.collect { frame ->
+                when (frame.eventType) {
+                    "RTC_ANSWER" -> {
+                        val sdp = runCatching { json.decodeFromString<RtcSdpDto>(frame.payloadJson) }.getOrNull()
+                            ?: return@collect
+                        if (sdp.sessionId == _activeSession.value.sessionId) {
+                            peerConnection?.setRemoteDescription(simpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, sdp.sdp))
+                        }
+                    }
+                    "RTC_ICE_CANDIDATE" -> {
+                        val ice = runCatching { json.decodeFromString<RtcIceCandidateDto>(frame.payloadJson) }.getOrNull()
+                            ?: return@collect
+                        if (ice.sessionId == _activeSession.value.sessionId) {
+                            peerConnection?.addIceCandidate(IceCandidate(ice.sdpMid, ice.sdpMLineIndex, ice.candidate))
+                        }
+                    }
+                    "RTC_QUALITY_UPDATE" -> {
+                        val q = runCatching { json.decodeFromString<RtcQualityUpdateDto>(frame.payloadJson) }.getOrNull()
+                            ?: return@collect
+                        if (q.sessionId == _activeSession.value.sessionId) {
+                            applyBitrateLimit(q.maxBitrateKbps)
+                        }
+                    }
+                    "RTC_SESSION_END" -> {
+                        val end = runCatching { json.decodeFromString<RtcSessionEndDto>(frame.payloadJson) }.getOrNull()
+                            ?: return@collect
+                        if (end.sessionId == _activeSession.value.sessionId) {
+                            stopSession(end.reason)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun startAuthorizedCameraSession(
+        request: RtcSessionRequestDto,
+    ): Result<Unit> {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            rejectRequest(request, "CAMERA_PERMISSION_DENIED")
+            return Result.failure(SecurityException("Camera permission not granted."))
+        }
+        val lens = request.cameraLens ?: "REAR"
+        val capturer = createCameraCapturer(preferFront = lens == "FRONT")
+            ?: run {
+                rejectRequest(request, "NO_CAMERA_AVAILABLE")
+                return Result.failure(IllegalStateException("Requested camera lens unavailable."))
+            }
+        return startSessionWithCapturer(request, capturer, lens)
+    }
+
+    suspend fun startAuthorizedScreenShareSession(
+        request: RtcSessionRequestDto,
+        mediaProjectionPermissionIntent: Intent,
+    ): Result<Unit> {
+        val capturer = ScreenCapturerAndroid(
+            mediaProjectionPermissionIntent,
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopSession("SYSTEM_PROJECTION_STOPPED")
+                }
+            },
+        )
+        return startSessionWithCapturer(request, capturer, "SCREEN")
+    }
+
+    fun switchCameraLens() {
+        val camCapturer = videoCapturer as? CameraVideoCapturer ?: return
+        camCapturer.switchCamera(
+            object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                    _activeSession.value = _activeSession.value.copy(
+                        cameraLens = if (isFrontCamera) "FRONT" else "REAR",
+                    )
+                }
+
+                override fun onCameraSwitchError(errorDescription: String?) = Unit
+            },
+        )
+    }
+
+    fun stopSession(reason: String = "USER_STOPPED") {
+        val current = _activeSession.value
+        if (current.isActive && current.sessionId != null && current.deviceId != null) {
+            webSocketClient.sendFrame(
+                "RTC_SESSION_END",
+                json.encodeToString(RtcSessionEndDto(current.sessionId, current.deviceId, reason)),
+            )
+        }
+        runCatching { videoCapturer?.stopCapture() }
+        videoCapturer?.dispose()
+        videoCapturer = null
+        videoTrack?.dispose()
+        videoTrack = null
+        videoSource?.dispose()
+        videoSource = null
+        surfaceTextureHelper?.dispose()
+        surfaceTextureHelper = null
+        peerConnection?.close()
+        peerConnection?.dispose()
+        peerConnection = null
+        _activeSession.value = ActiveAgentMediaSession(statusNote = "Session ended ($reason)")
+    }
+
+    private suspend fun startSessionWithCapturer(
+        request: RtcSessionRequestDto,
+        capturer: VideoCapturer,
+        lensLabel: String,
+    ): Result<Unit> {
+        stopSession("REPLACED")
+        val pcf = getOrCreateFactory()
+        val egl = getOrCreateEgl()
+        val iceServers = buildIceServers()
+
+        val pc = pcf.createPeerConnection(
+            PeerConnection.RTCConfiguration(iceServers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            },
+            object : PeerConnection.Observer {
+                override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
+                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED) {
+                        stopSession("ICE_${newState.name}")
+                    }
+                }
+                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+                override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
+                override fun onIceCandidate(candidate: IceCandidate?) {
+                    if (candidate == null) return
+                    val dto = RtcIceCandidateDto(
+                        sessionId = request.sessionId,
+                        deviceId = request.deviceId,
+                        sdpMid = candidate.sdpMid ?: "",
+                        sdpMLineIndex = candidate.sdpMLineIndex,
+                        candidate = candidate.sdp,
+                    )
+                    webSocketClient.sendFrame("RTC_ICE_CANDIDATE", json.encodeToString(dto))
+                }
+                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
+                override fun onAddStream(stream: MediaStream?) = Unit
+                override fun onRemoveStream(stream: MediaStream?) = Unit
+                override fun onDataChannel(channel: DataChannel?) = Unit
+                override fun onRenegotiationNeeded() = Unit
+                override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
+            },
+        ) ?: return Result.failure(IllegalStateException("Failed to create PeerConnection"))
+
+        peerConnection = pc
+        videoCapturer = capturer
+        val helper = SurfaceTextureHelper.create("DwixAgentCaptureThread", egl.eglBaseContext)
+        surfaceTextureHelper = helper
+        val source = pcf.createVideoSource(capturer.isScreencast)
+        videoSource = source
+        capturer.initialize(helper, context, source.capturerObserver)
+        capturer.startCapture(1280, 720, 24)
+
+        val track = pcf.createVideoTrack("dwix_video_${request.sessionId}", source)
+        videoTrack = track
+        pc.addTrack(track, listOf("dwix_stream"))
+
+        _activeSession.value = ActiveAgentMediaSession(
+            isActive = true,
+            sessionId = request.sessionId,
+            deviceId = request.deviceId,
+            sessionType = request.sessionType,
+            cameraLens = lensLabel,
+            statusNote = "Authorized ${request.sessionType} WebRTC stream active",
+        )
+
+        webSocketClient.sendFrame(
+            "RTC_SESSION_READY",
+            json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = true)),
+        )
+
+        val constraints = MediaConstraints()
+        pc.createOffer(
+            simpleSdpObserver(
+                onCreateSuccess = { offer ->
+                    pc.setLocalDescription(
+                        simpleSdpObserver(
+                            onSetSuccess = {
+                                val dto = RtcSdpDto(
+                                    sessionId = request.sessionId,
+                                    deviceId = request.deviceId,
+                                    type = "OFFER",
+                                    sdp = offer.description,
+                                )
+                                webSocketClient.sendFrame("RTC_OFFER", json.encodeToString(dto))
+                            },
+                        ),
+                        offer,
+                    )
+                },
+            ),
+            constraints,
+        )
+        return Result.success(Unit)
+    }
+
+    private fun rejectRequest(request: RtcSessionRequestDto, reason: String) {
+        webSocketClient.sendFrame(
+            "RTC_SESSION_REJECTED",
+            json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = false, reason = reason)),
+        )
+    }
+
+    private fun applyBitrateLimit(maxBitrateKbps: Int) {
+        val pc = peerConnection ?: return
+        val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
+        val params = sender.parameters
+        params.encodings.forEach { encoding ->
+            encoding.maxBitrateBps = maxBitrateKbps * 1000
+        }
+        sender.parameters = params
+    }
+
+    private suspend fun buildIceServers(): List<PeerConnection.IceServer> {
+        val remote = runCatching { apiService.getIceServers().body()?.iceServers.orEmpty() }.getOrDefault(emptyList())
+        if (remote.isNotEmpty()) {
+            return remote.map { dto ->
+                PeerConnection.IceServer.builder(dto.urls).apply {
+                    if (!dto.username.isNullOrBlank()) setUsername(dto.username)
+                    if (!dto.credential.isNullOrBlank()) setPassword(dto.credential)
+                }.createIceServer()
+            }
+        }
+        return buildList {
+            add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+            add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
+            if (BuildConfig.TURN_URL.isNotBlank()) {
+                add(
+                    PeerConnection.IceServer.builder(BuildConfig.TURN_URL).apply {
+                        if (BuildConfig.TURN_USERNAME.isNotBlank()) setUsername(BuildConfig.TURN_USERNAME)
+                        if (BuildConfig.TURN_CREDENTIAL.isNotBlank()) setPassword(BuildConfig.TURN_CREDENTIAL)
+                    }.createIceServer(),
+                )
+            }
+        }
+    }
+
+    private fun createCameraCapturer(preferFront: Boolean): CameraVideoCapturer? {
+        val enumerator = Camera2Enumerator(context)
+        val deviceNames = enumerator.deviceNames
+        val chosen = deviceNames.firstOrNull {
+            if (preferFront) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it)
+        } ?: deviceNames.firstOrNull() ?: return null
+        return enumerator.createCapturer(chosen, null)
+    }
+
+    private fun getOrCreateEgl(): EglBase = eglBase ?: EglBase.create().also { eglBase = it }
+
+    private fun getOrCreateFactory(): PeerConnectionFactory {
+        factory?.let { return it }
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val egl = getOrCreateEgl()
+        return PeerConnectionFactory.builder()
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+            .createPeerConnectionFactory()
+            .also { factory = it }
+    }
+
+    private fun simpleSdpObserver(
+        onCreateSuccess: ((SessionDescription) -> Unit)? = null,
+        onSetSuccess: (() -> Unit)? = null,
+    ) = object : SdpObserver {
+        override fun onCreateSuccess(desc: SessionDescription?) {
+            if (desc != null) onCreateSuccess?.invoke(desc)
+        }
+        override fun onSetSuccess() {
+            onSetSuccess?.invoke()
+        }
+        override fun onCreateFailure(error: String?) = Unit
+        override fun onSetFailure(error: String?) = Unit
+    }
+}
