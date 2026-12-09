@@ -5,7 +5,7 @@
 # Tanpa group (group Codemagic butuh langganan):
 # - app/google-services.json milik com.dwixlabs.camera DI-COMMIT di repo (bukan rahasia).
 #   Alternatif: isi env var GOOGLE_SERVICES_JSON_BASE64 di app settings, nanti menimpa file repo.
-# - TURN sengaja tidak ditulis di sini (repo publik). Isi lewat Environment variables di app settings Codemagic bila perlu.
+# - TURN ExpressTURN ditulis di vars di bawah (sama dengan Controller). Repo HARUS privat.
 
 workflows:
   android-debug:
@@ -17,6 +17,10 @@ workflows:
       vars:
         GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
         WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
+        # TURN (ExpressTURN) - sama dengan Controller.
+        TURN_URL: "free.expressturn.com:3478"
+        TURN_USERNAME: "000000002112172161"
+        TURN_CREDENTIAL: "+HYg0qn3NyFipx8PiJlLmRkKw1c="
     cache:
       cache_paths:
         - ~/.gradle/caches
@@ -71,6 +75,10 @@ workflows:
       vars:
         GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
         WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
+        # TURN (ExpressTURN) - sama dengan Controller.
+        TURN_URL: "free.expressturn.com:3478"
+        TURN_USERNAME: "000000002112172161"
+        TURN_CREDENTIAL: "+HYg0qn3NyFipx8PiJlLmRkKw1c="
     cache:
       cache_paths:
         - ~/.gradle/caches
