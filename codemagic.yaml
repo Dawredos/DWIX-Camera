@@ -1,16 +1,30 @@
+# DWIX Camera - build Android di Codemagic (mac_mini_m2).
+# Start build manual: Start new build -> pilih branch & workflow.
+#
+# Gateway DIPAKAI BERSAMA dengan DWIX Remote Controller (satu Worker Cloudflare).
+# Rahasia (TURN, keystore) jangan ditulis di file ini: simpan di Codemagic
+# -> Teams/App -> Environment variables -> group "dwix_secrets".
+#   Isi group: TURN_URL, TURN_USERNAME, TURN_CREDENTIAL (opsional)
+#              GOOGLE_SERVICES_JSON_BASE64  (google-services.json milik com.dwixlabs.camera, di-base64)
+
 workflows:
   android-debug:
     name: DWIX Camera (Debug & Unit Tests)
-    max_build_duration: 60
     instance_type: mac_mini_m2
+    max_build_duration: 30
     environment:
       java: 17
+      groups:
+        - dwix_secrets
+      vars:
+        GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
+        WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
     cache:
       cache_paths:
         - ~/.gradle/caches
         - ~/.gradle/wrapper
     scripts:
-      - name: Configure local.properties & optional Firebase config
+      - name: Configure local.properties & Firebase config
         script: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           {
@@ -23,19 +37,17 @@ workflows:
           } > local.properties
 
           if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ["GOOGLE_SERVICES_JSON_BASE64"]))' > app/google-services.json
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          else
+            echo "PERINGATAN: GOOGLE_SERVICES_JSON_BASE64 kosong. APK tetap jadi, tapi tanpa Firebase (mode lokal)."
           fi
 
       - name: Ensure Gradle Wrapper exists
         script: |
           if [ ! -f "./gradlew" ]; then
-            if command -v gradle >/dev/null 2>&1; then
-              gradle wrapper --gradle-version 8.9
-            else
-              curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle-8.9.zip
-              unzip -q /tmp/gradle-8.9.zip -d /tmp
-              /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
-            fi
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle-8.9.zip
+            unzip -q /tmp/gradle-8.9.zip -d /tmp
+            /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
           fi
           chmod +x gradlew
 
@@ -51,60 +63,61 @@ workflows:
 
   android-release:
     name: DWIX Camera (Signed Release)
-    max_build_duration: 60
     instance_type: mac_mini_m2
+    max_build_duration: 30
     environment:
       java: 17
-      # Upload your keystore in Codemagic UI -> Code signing identities -> Android keystores
-      # with reference name "dwix_keystore" (or update the name below).
+      # Upload keystore di Codemagic UI -> Code signing identities -> Android keystores
+      # dengan reference name "dwix_keystore" (atau ganti nama di bawah).
       android_signing:
         - dwix_keystore
+      groups:
+        - dwix_secrets
+      vars:
+        GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
+        WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
     cache:
       cache_paths:
         - ~/.gradle/caches
         - ~/.gradle/wrapper
     scripts:
-      - name: Configure local.properties, signing.properties & optional Firebase config
+      - name: Validate release configuration
+        script: |
+          [ -n "${CM_KEYSTORE_PATH:-}" ] || { echo "Keystore dwix_keystore belum terpasang"; exit 1; }
+          [ -n "${GATEWAY_BASE_URL:-}" ] && [ -n "${WEBSOCKET_URL:-}" ] || { echo "GATEWAY_BASE_URL / WEBSOCKET_URL belum diisi"; exit 1; }
+          [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ] || { echo "GOOGLE_SERVICES_JSON_BASE64 belum diisi (group dwix_secrets)"; exit 1; }
+
+      - name: Configure local.properties, signing.properties & Firebase config
         script: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           {
             [ -n "$SDK_DIR" ] && echo "sdk.dir=$SDK_DIR"
-            [ -n "${GATEWAY_BASE_URL:-}" ] && echo "GATEWAY_BASE_URL=$GATEWAY_BASE_URL"
-            [ -n "${WEBSOCKET_URL:-}" ] && echo "WEBSOCKET_URL=$WEBSOCKET_URL"
+            echo "GATEWAY_BASE_URL=$GATEWAY_BASE_URL"
+            echo "WEBSOCKET_URL=$WEBSOCKET_URL"
             [ -n "${TURN_URL:-}" ] && echo "TURN_URL=$TURN_URL"
             [ -n "${TURN_USERNAME:-}" ] && echo "TURN_USERNAME=$TURN_USERNAME"
             [ -n "${TURN_CREDENTIAL:-}" ] && echo "TURN_CREDENTIAL=$TURN_CREDENTIAL"
           } > local.properties
 
-          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ["GOOGLE_SERVICES_JSON_BASE64"]))' > app/google-services.json
-          fi
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
 
-          if [ -n "${CM_KEYSTORE_PATH:-}" ]; then
-            {
-              echo "storeFile=$CM_KEYSTORE_PATH"
-              echo "storePassword=$CM_KEYSTORE_PASSWORD"
-              echo "keyAlias=$CM_KEY_ALIAS"
-              echo "keyPassword=$CM_KEY_PASSWORD"
-            } > signing.properties
-          fi
+          {
+            echo "storeFile=$CM_KEYSTORE_PATH"
+            echo "storePassword=$CM_KEYSTORE_PASSWORD"
+            echo "keyAlias=$CM_KEY_ALIAS"
+            echo "keyPassword=$CM_KEY_PASSWORD"
+          } > signing.properties
 
       - name: Ensure Gradle Wrapper exists
         script: |
           if [ ! -f "./gradlew" ]; then
-            if command -v gradle >/dev/null 2>&1; then
-              gradle wrapper --gradle-version 8.9
-            else
-              curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle-8.9.zip
-              unzip -q /tmp/gradle-8.9.zip -d /tmp
-              /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
-            fi
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle-8.9.zip
+            unzip -q /tmp/gradle-8.9.zip -d /tmp
+            /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9
           fi
           chmod +x gradlew
 
-      - name: Run Unit Tests
-        script: ./gradlew testReleaseUnitTest --no-daemon
-
+      # Unit test sudah jalan di workflow debug, jadi tidak diulang di sini (hemat menit gratis).
       - name: Build Release APK & AAB
         script: ./gradlew assembleRelease bundleRelease --no-daemon
 
