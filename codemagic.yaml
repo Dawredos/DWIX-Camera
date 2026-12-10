@@ -17,7 +17,7 @@ workflows:
         - dwix_secrets
       java: 17
       vars:
-        RELAY_URL: "https://dwix-relay.GANTI-NAMA-ANDA.workers.dev"
+        RELAY_URL: "https://dwix-camera.dtechhub-official.workers.dev"
         # TURN (ExpressTURN) - sama dengan Controller.
         TURN_URL: "free.expressturn.com:3478"
         TURN_USERNAME: "000000002112172161"
