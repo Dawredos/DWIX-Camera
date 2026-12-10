@@ -1,19 +1,16 @@
 package com.dwixlabs.camera.core.network
 
-import android.content.Context
+import android.os.Build
 import com.dwixlabs.camera.BuildConfig
-import com.dwixlabs.camera.core.network.protocol.CommandStatusEnvelopeDto
-import com.dwixlabs.camera.core.network.protocol.DeviceRegistrationDto
-import com.dwixlabs.camera.core.network.protocol.DeviceStatusSyncDto
+import com.dwixlabs.camera.core.network.protocol.DeviceHelloDto
+import com.dwixlabs.camera.core.network.protocol.IceServerDto
 import com.dwixlabs.camera.core.network.protocol.IceServersResponseDto
-import com.dwixlabs.camera.core.network.protocol.PairingClaimRequestDto
-import com.dwixlabs.camera.core.network.protocol.AgentPairingSessionCreateDto
+import com.dwixlabs.camera.core.network.protocol.PairOfferRequestDto
 import com.dwixlabs.camera.core.network.protocol.ProtocolConstants
+import com.dwixlabs.camera.core.network.protocol.RelayProtocol
 import com.dwixlabs.camera.core.network.protocol.WebSocketFrameDto
+import com.dwixlabs.camera.core.pairing.PairingStore
 import com.dwixlabs.camera.domain.model.OperatingMode
-import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuth
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,78 +22,62 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import retrofit2.http.Body
-import retrofit2.http.GET
-import retrofit2.http.POST
-import retrofit2.http.Path
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.min
 
+/** Panggilan HTTP singkat ke relay: menitipkan kode pairing dan mengambil daftar ICE server. */
 @Singleton
-class AgentAuthTokenProvider @Inject constructor(
-    @ApplicationContext private val context: Context,
+class RelayHttpClient @Inject constructor(
+    private val okHttpClient: OkHttpClient,
+    private val pairingStore: PairingStore,
+    private val json: Json,
 ) {
-    val isFirebaseReady: Boolean
-        get() = BuildConfig.FIREBASE_CONFIGURED && FirebaseApp.getApps(context).isNotEmpty()
-
-    suspend fun getIdToken(): String? {
-        if (!isFirebaseReady) return null
-        val user = FirebaseAuth.getInstance().currentUser ?: return null
-        return runCatching { user.getIdToken(false).await().token }.getOrNull()
-    }
-}
-
-@Singleton
-class AgentAuthInterceptor @Inject constructor(
-    private val tokenProvider: AgentAuthTokenProvider,
-) : Interceptor {
-    override fun intercept(chain: Interceptor.Chain): Response {
-        val token = runBlocking { tokenProvider.getIdToken() }
-        val builder = chain.request().newBuilder()
-            .header("X-Dwix-Protocol", BuildConfig.PROTOCOL_VERSION)
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
+    suspend fun offerPairing(codeHash: String, secret: String, name: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = RelayProtocol.httpBase(pairingStore.current.relayUrl)
+                val body = json.encodeToString(PairOfferRequestDto(codeHash = codeHash, secret = secret, name = name))
+                    .toRequestBody(JSON_MEDIA)
+                val request = Request.Builder()
+                    .url("$base/v1/pair/offer")
+                    .header("X-Dwix-Protocol", BuildConfig.PROTOCOL_VERSION)
+                    .post(body)
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("Relay menolak pembuatan kode (${response.code}).")
+                }
+            }
         }
-        return chain.proceed(builder.build())
+
+    /** Kosong bila relay tidak menyediakan /v1/ice; pemanggil memakai STUN bawaan. */
+    suspend fun fetchIceServers(): List<IceServerDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = RelayProtocol.httpBase(pairingStore.current.relayUrl)
+            val request = Request.Builder().url("$base/v1/ice").get().build()
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val text = response.body?.string().orEmpty()
+                json.decodeFromString<IceServersResponseDto>(text).iceServers
+            }
+        }.getOrDefault(emptyList())
     }
-}
 
-interface AgentApiService {
-    @POST("pairing/sessions")
-    suspend fun createPairingSession(@Body body: AgentPairingSessionCreateDto): retrofit2.Response<Unit>
-
-    @POST("pairing/claim")
-    suspend fun claimPairing(@Body body: PairingClaimRequestDto): retrofit2.Response<DeviceRegistrationDto>
-
-    @POST("devices/{deviceId}/status")
-    suspend fun pushStatus(
-        @Path("deviceId") deviceId: String,
-        @Body body: DeviceStatusSyncDto,
-    ): retrofit2.Response<Unit>
-
-    @POST("devices/{deviceId}/commands/{commandId}/ack")
-    suspend fun acknowledgeCommand(
-        @Path("deviceId") deviceId: String,
-        @Path("commandId") commandId: String,
-        @Body body: CommandStatusEnvelopeDto,
-    ): retrofit2.Response<Unit>
-
-    @GET("webrtc/ice-servers")
-    suspend fun getIceServers(): retrofit2.Response<IceServersResponseDto>
+    private companion object {
+        val JSON_MEDIA = "application/json".toMediaType()
+    }
 }
 
 enum class AgentSocketState {
@@ -107,17 +88,19 @@ enum class AgentSocketState {
     RECONNECTING,
 }
 
+/**
+ * WebSocket ke ruang relay milik perangkat ini. Autentikasi hanya header `Authorization: Bearer <secret>`.
+ * Keepalive memakai ping tingkat protokol OkHttp (dijawab otomatis oleh relay), bukan frame JSON.
+ */
 @Singleton
 class AgentWebSocketClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
-    private val tokenProvider: AgentAuthTokenProvider,
+    private val pairingStore: PairingStore,
     private val json: Json,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _state = MutableStateFlow(
-        if (isGatewayConfigured()) AgentSocketState.DISCONNECTED else AgentSocketState.UNCONFIGURED,
-    )
+    private val _state = MutableStateFlow(initialState())
     val state: StateFlow<AgentSocketState> = _state.asStateFlow()
 
     private val _incomingFrames = MutableSharedFlow<WebSocketFrameDto>(extraBufferCapacity = 64)
@@ -125,74 +108,109 @@ class AgentWebSocketClient @Inject constructor(
 
     private var socket: WebSocket? = null
     private var reconnectJob: Job? = null
-    private var keepaliveJob: Job? = null
     private var shouldRun = false
     private var reconnectAttempt = 0
     private var operatingMode = OperatingMode.BALANCED
-    private var helloDeviceId: String? = null
 
-    fun isGatewayConfigured(): Boolean =
-        BuildConfig.WEBSOCKET_URL.startsWith("wss://") && !BuildConfig.WEBSOCKET_URL.contains(".invalid")
+    private fun initialState() =
+        if (pairingStore.current.isRelayConfigured) AgentSocketState.DISCONNECTED else AgentSocketState.UNCONFIGURED
 
+    fun isConfigured(): Boolean = pairingStore.current.isRelayConfigured
+
+    /** Berlaku pada koneksi berikutnya (interval ping dipasang saat koneksi dibuka). */
     fun setOperatingMode(mode: OperatingMode) {
         operatingMode = mode
-        if (_state.value == AgentSocketState.CONNECTED) {
-            restartKeepalive()
-        }
     }
 
-    /** [deviceId] wajib: gateway memakainya untuk mengenali koneksi ini sebagai Agent milik perangkat tersebut. */
-    fun connect(deviceId: String) {
-        if (!isGatewayConfigured() || !tokenProvider.isFirebaseReady) {
+    @Synchronized
+    fun connect() {
+        if (!isConfigured()) {
             _state.value = AgentSocketState.UNCONFIGURED
             return
         }
-        val changed = helloDeviceId != null && helloDeviceId != deviceId
-        helloDeviceId = deviceId
         shouldRun = true
-        if (_state.value == AgentSocketState.CONNECTED || _state.value == AgentSocketState.CONNECTING) {
-            if (changed) socket?.close(1000, "Rebind device") // akan tersambung ulang dengan deviceId baru
-            return
-        }
+        if (_state.value == AgentSocketState.CONNECTED || _state.value == AgentSocketState.CONNECTING) return
         openSocket()
     }
 
+    /** Dipanggil saat jaringan kembali: lewati sisa waktu tunggu backoff. */
+    @Synchronized
+    fun reconnectNow() {
+        if (!shouldRun) return
+        if (_state.value == AgentSocketState.RECONNECTING) {
+            reconnectJob?.cancel()
+            reconnectAttempt = 0
+            openSocket()
+        }
+    }
+
+    @Synchronized
     fun disconnect() {
         shouldRun = false
         reconnectJob?.cancel()
-        keepaliveJob?.cancel()
         socket?.close(1000, "Agent stopped")
         socket = null
         reconnectAttempt = 0
-        _state.value = if (isGatewayConfigured()) AgentSocketState.DISCONNECTED else AgentSocketState.UNCONFIGURED
+        _state.value = if (isConfigured()) AgentSocketState.DISCONNECTED else AgentSocketState.UNCONFIGURED
     }
 
     fun sendFrame(eventType: String, payloadJson: String): Boolean {
         val active = socket ?: return false
-        val frame = WebSocketFrameDto(
-            protocolVersion = ProtocolConstants.PROTOCOL_VERSION,
-            eventType = eventType,
-            messageId = UUID.randomUUID().toString(),
-            timestamp = System.currentTimeMillis(),
-            payloadJson = payloadJson,
+        if (_state.value != AgentSocketState.CONNECTED) return false
+        return active.send(encodeFrame(eventType, payloadJson))
+    }
+
+    /** Kirim ulang profil perangkat (mis. setelah nama diganti) tanpa memutus koneksi. */
+    fun sendHello() {
+        val snapshot = pairingStore.current
+        sendFrame("AGENT_HELLO", json.encodeToString(buildHello(snapshot.deviceId, snapshot.deviceName)))
+    }
+
+    private fun encodeFrame(eventType: String, payloadJson: String): String =
+        json.encodeToString(
+            WebSocketFrameDto(
+                protocolVersion = ProtocolConstants.PROTOCOL_VERSION,
+                eventType = eventType,
+                messageId = UUID.randomUUID().toString(),
+                timestamp = System.currentTimeMillis(),
+                payloadJson = payloadJson,
+            ),
         )
-        return active.send(json.encodeToString(frame))
+
+    private fun pingIntervalSeconds(): Long = when (operatingMode) {
+        OperatingMode.POWER_SAVING -> 120L
+        OperatingMode.BALANCED -> 60L
+        OperatingMode.REAL_TIME -> 20L
     }
 
     private fun openSocket() {
+        val snapshot = pairingStore.current
         _state.value = AgentSocketState.CONNECTING
-        val req = Request.Builder().url(BuildConfig.WEBSOCKET_URL).build()
-        socket = okHttpClient.newWebSocket(
-            req,
+        val request = runCatching {
+            Request.Builder()
+                .url(RelayProtocol.roomWebSocketUrl(snapshot.relayUrl, snapshot.secret))
+                .header("Authorization", "Bearer ${snapshot.secret}")
+                .header("X-Dwix-Role", "agent")
+                .header("X-Dwix-Device-Id", snapshot.deviceId)
+                .header("X-Dwix-Protocol", BuildConfig.PROTOCOL_VERSION)
+                .build()
+        }.getOrElse {
+            _state.value = AgentSocketState.UNCONFIGURED
+            return
+        }
+        val client = okHttpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(pingIntervalSeconds(), TimeUnit.SECONDS)
+            .build()
+        socket = client.newWebSocket(
+            request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                     reconnectAttempt = 0
                     _state.value = AgentSocketState.CONNECTED
-                    sendFrame(
-                        "AUTH_HELLO",
-                        """{"role":"AGENT","protocolVersion":"${ProtocolConstants.PROTOCOL_VERSION}","deviceId":"${helloDeviceId.orEmpty()}"}""",
+                    webSocket.send(
+                        encodeFrame("AGENT_HELLO", json.encodeToString(buildHello(snapshot.deviceId, snapshot.deviceName))),
                     )
-                    restartKeepalive()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -201,41 +219,30 @@ class AgentWebSocketClient @Inject constructor(
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    handleRevokedClose(code)
+                    if (code == CLOSE_REPLACED) shouldRun = false // ada instance Agent lain yang lebih baru
                     webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    handleRevokedClose(code)
+                    if (socket != null && webSocket !== socket) return // callback dari koneksi lama
                     scheduleReconnect()
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+                    if (socket != null && webSocket !== socket) return // callback dari koneksi lama
+                    val status = response?.code
+                    if (status == 401 || status == 403) shouldRun = false // rahasia ditolak: mencoba ulang percuma
                     scheduleReconnect()
                 }
             },
         )
     }
 
-    /** Gateway menutup dengan 4403 jika perangkat sudah di-revoke: berhenti mencoba dan beri tahu repository. */
-    private fun handleRevokedClose(code: Int) {
-        if (code != CLOSE_DEVICE_REVOKED) return
-        shouldRun = false
-        _incomingFrames.tryEmit(
-            WebSocketFrameDto(
-                eventType = "DEVICE_REVOKED",
-                messageId = UUID.randomUUID().toString(),
-                timestamp = System.currentTimeMillis(),
-                payloadJson = "{}",
-            ),
-        )
-    }
-
+    @Synchronized
     private fun scheduleReconnect() {
-        keepaliveJob?.cancel()
         socket = null
         if (!shouldRun) {
-            _state.value = AgentSocketState.DISCONNECTED
+            _state.value = if (isConfigured()) AgentSocketState.DISCONNECTED else AgentSocketState.UNCONFIGURED
             return
         }
         _state.value = AgentSocketState.RECONNECTING
@@ -244,26 +251,23 @@ class AgentWebSocketClient @Inject constructor(
             val delayMs = min(2_000L * (1L shl reconnectAttempt.coerceIn(0, 10)), 60_000L)
             reconnectAttempt++
             delay(delayMs)
-            if (shouldRun && isActive) openSocket()
+            if (shouldRun) synchronized(this@AgentWebSocketClient) { openSocket() }
         }
     }
+
+    private fun buildHello(deviceId: String, deviceName: String) = DeviceHelloDto(
+        deviceId = deviceId,
+        deviceName = deviceName,
+        manufacturer = Build.MANUFACTURER ?: "Android",
+        model = Build.MODEL ?: "Device",
+        androidVersion = Build.VERSION.RELEASE ?: "Unknown",
+        sdkInt = Build.VERSION.SDK_INT,
+        agentAppVersion = BuildConfig.VERSION_NAME,
+        capabilities = listOf("STATUS", "NOTIFICATIONS", "LOCATION", "GALLERY_SYNC", "CAMERA", "SCREEN_MIRROR"),
+    )
 
     private companion object {
-        const val CLOSE_DEVICE_REVOKED = 4403
-    }
-
-    private fun restartKeepalive() {
-        keepaliveJob?.cancel()
-        keepaliveJob = scope.launch {
-            while (isActive && _state.value == AgentSocketState.CONNECTED) {
-                val interval = when (operatingMode) {
-                    OperatingMode.POWER_SAVING -> 120_000L
-                    OperatingMode.BALANCED -> 45_000L
-                    OperatingMode.REAL_TIME -> 15_000L
-                }
-                delay(interval)
-                sendFrame("PING", "{}")
-            }
-        }
+        /** Relay menutup koneksi Agent lama dengan kode ini saat Agent baru bergabung ke ruang yang sama. */
+        const val CLOSE_REPLACED = 4000
     }
 }

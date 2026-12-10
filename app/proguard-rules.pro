@@ -11,9 +11,6 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -keepattributes Exceptions
--keepclasseswithmembers class * {
-    @retrofit2.http.* <methods>;
-}
 
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**

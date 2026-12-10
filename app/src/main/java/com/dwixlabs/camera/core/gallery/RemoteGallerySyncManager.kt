@@ -7,26 +7,32 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import android.util.Size
 import com.dwixlabs.camera.core.database.AuthorizedAlbumDao
 import com.dwixlabs.camera.core.database.MediaSyncRecordDao
 import com.dwixlabs.camera.core.database.MediaSyncRecordEntity
 import com.dwixlabs.camera.core.datastore.CameraPreferencesDataStore
+import com.dwixlabs.camera.core.network.AgentSocketState
+import com.dwixlabs.camera.core.network.AgentWebSocketClient
 import com.dwixlabs.camera.core.network.protocol.GalleryMediaMetadataDto
 import com.dwixlabs.camera.data.repository.GalleryRepository
 import com.dwixlabs.camera.domain.model.MediaItem
-import com.google.firebase.FirebaseApp
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.storage.FirebaseStorage
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Mengirim metadata + thumbnail 320px album yang diizinkan pemilik langsung lewat relay (frame GALLERY_MEDIA).
+ * Tidak ada penyimpanan cloud: foto tidak pernah menetap di server mana pun.
+ */
 @Singleton
 class RemoteGallerySyncManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -34,10 +40,13 @@ class RemoteGallerySyncManager @Inject constructor(
     private val authorizedAlbumDao: AuthorizedAlbumDao,
     private val syncRecordDao: MediaSyncRecordDao,
     private val preferencesDataStore: CameraPreferencesDataStore,
+    private val webSocketClient: AgentWebSocketClient,
+    private val json: Json,
 ) {
+    /** [force] = kirim ulang semua (maks. 25 terbaru), dipakai saat Controller meminta sinkron penuh. */
     suspend fun syncAuthorizedAlbums(
-        ownerUid: String,
         deviceId: String,
+        force: Boolean = false,
     ): Result<Int> = withContext(Dispatchers.IO) {
         val companion = preferencesDataStore.companionSettings.first()
         if (companion.syncPaused) {
@@ -46,69 +55,60 @@ class RemoteGallerySyncManager @Inject constructor(
         if (companion.wifiOnlyMediaSync && !isUnmeteredWifi()) {
             return@withContext Result.failure(IllegalStateException("Wi-Fi only mode is enabled."))
         }
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Firebase Storage is not configured."))
+        if (webSocketClient.state.value != AgentSocketState.CONNECTED) {
+            return@withContext Result.failure(IllegalStateException("Not connected to the relay."))
         }
 
         val authorizedBuckets = authorizedAlbumDao.getAuthorizedBucketIds().toSet()
         if (authorizedBuckets.isEmpty()) return@withContext Result.success(0)
+
+        if (force) syncRecordDao.clearAll()
 
         galleryRepository.refreshMediaStore()
         val mediaItems = galleryRepository.observeMediaItems().first()
             .filter { it.bucketId in authorizedBuckets }
 
         var syncedCount = 0
-        val storage = FirebaseStorage.getInstance()
-        val firestore = FirebaseFirestore.getInstance()
-
-        for (item in mediaItems.take(25)) {
+        for (item in mediaItems.take(MAX_ITEMS_PER_SYNC)) {
             val existing = syncRecordDao.getById(item.mediaStoreId)
             if (existing != null && existing.dateModifiedSec == item.dateModifiedSec && existing.syncStatus == "THUMBNAIL_SYNCED") {
                 continue
             }
 
             val thumbBytes = generateCompressedThumbnail(item) ?: continue
-            val thumbPath = "users/$ownerUid/devices/$deviceId/thumbnails/${item.mediaStoreId}.jpg"
+            val dto = GalleryMediaMetadataDto(
+                mediaStoreId = item.mediaStoreId,
+                deviceId = deviceId,
+                bucketId = item.bucketId,
+                albumName = item.albumName,
+                displayName = item.displayName,
+                mimeType = item.mimeType,
+                sizeBytes = item.sizeBytes,
+                width = item.width,
+                height = item.height,
+                durationMs = item.durationMs,
+                dateTakenMillis = item.dateTakenMillis,
+                thumbnailBase64 = Base64.encodeToString(thumbBytes, Base64.NO_WRAP),
+            )
+            if (!webSocketClient.sendFrame("GALLERY_MEDIA", json.encodeToString(dto))) break
 
-            runCatching {
-                storage.reference.child(thumbPath).putBytes(thumbBytes).await()
-                val metadata = GalleryMediaMetadataDto(
+            syncRecordDao.upsert(
+                MediaSyncRecordEntity(
                     mediaStoreId = item.mediaStoreId,
-                    deviceId = deviceId,
+                    contentUri = item.contentUri,
                     bucketId = item.bucketId,
-                    albumName = item.albumName,
                     displayName = item.displayName,
                     mimeType = item.mimeType,
                     sizeBytes = item.sizeBytes,
-                    width = item.width,
-                    height = item.height,
-                    durationMs = item.durationMs,
-                    dateTakenMillis = item.dateTakenMillis,
-                    thumbnailStoragePath = thumbPath,
-                )
-                firestore.collection("users").document(ownerUid)
-                    .collection("devices").document(deviceId)
-                    .collection("galleryMedia").document(item.mediaStoreId.toString())
-                    .set(metadata)
-                    .await()
-
-                syncRecordDao.upsert(
-                    MediaSyncRecordEntity(
-                        mediaStoreId = item.mediaStoreId,
-                        contentUri = item.contentUri,
-                        bucketId = item.bucketId,
-                        displayName = item.displayName,
-                        mimeType = item.mimeType,
-                        sizeBytes = item.sizeBytes,
-                        dateModifiedSec = item.dateModifiedSec,
-                        thumbnailStoragePath = thumbPath,
-                        originalStoragePath = existing?.originalStoragePath,
-                        syncStatus = "THUMBNAIL_SYNCED",
-                        updatedAt = System.currentTimeMillis(),
-                    ),
-                )
-                syncedCount++
-            }
+                    dateModifiedSec = item.dateModifiedSec,
+                    thumbnailStoragePath = null,
+                    originalStoragePath = existing?.originalStoragePath,
+                    syncStatus = "THUMBNAIL_SYNCED",
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            syncedCount++
+            delay(25) // beri napas pada antrean WebSocket
         }
         Result.success(syncedCount)
     }
@@ -125,7 +125,7 @@ class RemoteGallerySyncManager @Inject constructor(
         } ?: return@runCatching null
 
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 70, out)
         bmp.recycle()
         out.toByteArray()
     }.getOrNull()
@@ -135,5 +135,9 @@ class RemoteGallerySyncManager @Inject constructor(
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private companion object {
+        const val MAX_ITEMS_PER_SYNC = 25
     }
 }

@@ -47,8 +47,13 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var cameraSettingsRepository: CameraSettingsRepository
 
+    @Inject
+    lateinit var pairingStore: com.dwixlabs.camera.core.pairing.PairingStore
+
     override fun onStart() {
         super.onStart()
+        // Aplikasi terlihat = saat paling aman menyalakan service koneksi (Android 12+ membatasi start dari latar belakang).
+        com.dwixlabs.camera.core.service.LinkServiceController.sync(this, pairingStore.current)
         com.dwixlabs.camera.core.service.AppForegroundTracker.onActivityStarted()
     }
 

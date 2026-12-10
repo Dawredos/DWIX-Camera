@@ -61,8 +61,6 @@ class CameraPreferencesDataStore @Inject constructor(
         val REQUESTED_PERMS = stringSetPreferencesKey("requested_perms")
         val EVER_GRANTED_PERMS = stringSetPreferencesKey("ever_granted_perms")
         val DISABLED_FEATURES = stringSetPreferencesKey("disabled_features")
-        val ENCRYPTED_AGENT_BINDING = stringPreferencesKey("encrypted_agent_binding")
-        val ENCRYPTED_DEVICE_ID = stringPreferencesKey("encrypted_device_id")
     }
 
     val cameraSettings: Flow<CameraSettings> = context.dwixCameraDataStore.data.map { prefs ->
@@ -178,19 +176,6 @@ class CameraPreferencesDataStore @Inject constructor(
             val current = prefs[Keys.DISABLED_FEATURES] ?: emptySet()
             prefs[Keys.DISABLED_FEATURES] = if (enabled) current - category.name else current + category.name
         }
-    }
-
-    val encryptedBinding: Flow<String?> = context.dwixCameraDataStore.data.map { it[Keys.ENCRYPTED_AGENT_BINDING] }
-    val encryptedDeviceId: Flow<String?> = context.dwixCameraDataStore.data.map { it[Keys.ENCRYPTED_DEVICE_ID] }
-
-    suspend fun saveEncryptedBinding(value: String?) {
-        context.dwixCameraDataStore.edit { prefs ->
-            if (value == null) prefs.remove(Keys.ENCRYPTED_AGENT_BINDING) else prefs[Keys.ENCRYPTED_AGENT_BINDING] = value
-        }
-    }
-
-    suspend fun saveEncryptedDeviceId(value: String) {
-        context.dwixCameraDataStore.edit { it[Keys.ENCRYPTED_DEVICE_ID] = value }
     }
 
     private inline fun <reified T : Enum<T>> safeEnum(raw: String?, fallback: T): T =

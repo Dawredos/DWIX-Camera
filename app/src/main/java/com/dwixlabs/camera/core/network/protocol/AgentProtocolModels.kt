@@ -24,6 +24,7 @@ enum class AgentCommandType {
     SYNC_STATUS,
     REQUEST_LOCATION,
     SYNC_NOTIFICATIONS,
+    SYNC_GALLERY,
     START_SCREEN_SHARE,
     START_CAMERA_STREAM,
     SWITCH_CAMERA_LENS,
@@ -32,24 +33,21 @@ enum class AgentCommandType {
     REVOKE_DEVICE,
 }
 
+/**
+ * Dikirim Agent sebagai frame AGENT_HELLO setiap kali tersambung ke relay.
+ * Tidak ada akun, UID, FCM token, atau public key: identitas pairing hanyalah rahasia ruang (room secret).
+ */
 @Serializable
-data class DeviceRegistrationDto(
+data class DeviceHelloDto(
+    val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
     val deviceId: String,
-    val ownerUid: String,
-    val customName: String,
+    val deviceName: String,
     val manufacturer: String,
     val model: String,
     val androidVersion: String,
     val sdkInt: Int,
     val agentAppVersion: String,
-    val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
-    val fcmToken: String? = null,
     val capabilities: List<String> = emptyList(),
-    val authorizationState: String,
-    val devicePublicKey: String,
-    val pairedAt: Long,
-    val lastSyncAt: Long? = null,
-    val revokedAt: Long? = null,
 )
 
 @Serializable
@@ -73,33 +71,20 @@ data class DeviceStatusSyncDto(
     val lastSyncAt: Long,
 )
 
+/** Agent menitipkan rahasia ruang ke relay selama 5 menit, ditebus Controller memakai kode 8 karakter. */
 @Serializable
-data class PairingClaimRequestDto(
-    val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
-    val pairingCode: String,
-    // Opsional: kalau operator hanya mengetik kode (tanpa QR), gateway mencari sesi lewat hash kode.
-    val pairingId: String? = null,
-    val deviceProfile: DeviceRegistrationDto,
+data class PairOfferRequestDto(
+    val codeHash: String,
+    val secret: String,
+    val name: String,
 )
 
-/** Flow B: Agent membuat sesi + kode, lalu Controller memasukkan kode itu. Profil perangkat wajib ikut. */
+/** Frame PEER_PRESENCE dari relay: lawan bicara (Controller) masuk/keluar ruang. */
 @Serializable
-data class AgentPairingSessionCreateDto(
-    val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
-    val pairingId: String,
-    val pairingCodeHash: String,
-    val deviceProfile: DeviceRegistrationDto,
-)
-
-@Serializable
-data class PairingSessionCreateRequestDto(
-    val protocolVersion: String = ProtocolConstants.PROTOCOL_VERSION,
-    val pairingId: String,
-    val pairingCodeHash: String,
-    val controllerNonce: String,
-    val targetCustomName: String? = null,
-    val createdAt: Long,
-    val expiresAt: Long,
+data class PeerPresenceDto(
+    val role: String,
+    val online: Boolean,
+    val count: Int = 0,
 )
 
 @Serializable
@@ -184,6 +169,8 @@ data class GalleryMediaMetadataDto(
     val dateTakenMillis: Long,
     val thumbnailStoragePath: String? = null,
     val originalStoragePath: String? = null,
+    // Thumbnail JPEG ~320px dikirim langsung lewat relay (tanpa Firebase Storage).
+    val thumbnailBase64: String? = null,
 )
 
 @Serializable
@@ -272,4 +259,65 @@ object AgentPairingCodeUtils {
         raw.trim().uppercase().replace("-", "").replace(" ", "")
 
     fun isValid(raw: String): Boolean = CROCKFORD_REGEX.matches(normalize(raw))
+}
+
+
+object Hashing {
+    fun sha256Hex(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString(separator = "") { "%02x".format(it) }
+
+    fun sha256Bytes(value: String): ByteArray =
+        java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+}
+
+/**
+ * Aturan relay tanpa akun:
+ *  - secret   : 32 byte acak (base64url, 43 karakter), dibuat sekali di perangkat Agent.
+ *  - roomId   : 22 karakter pertama base64url(SHA-256("dwix-room:" + secret)). Relay memverifikasi ini
+ *               dari header Authorization: Bearer <secret>, jadi relay tidak perlu menyimpan apa pun.
+ *  - codeHash : SHA-256 hex dari kode pairing yang sudah dinormalisasi (8 karakter Crockford).
+ */
+object RelayProtocol {
+    private val random = SecureRandom()
+    private val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+
+    fun newSecret(): String {
+        val bytes = ByteArray(32)
+        random.nextBytes(bytes)
+        return encoder.encodeToString(bytes)
+    }
+
+    fun roomId(secret: String): String =
+        encoder.encodeToString(Hashing.sha256Bytes("dwix-room:$secret")).take(22)
+
+    private val SECRET_RE = Regex("^[A-Za-z0-9_-]{32,64}$")
+
+    fun isValidSecret(secret: String): Boolean = SECRET_RE.matches(secret.trim())
+
+    fun codeHash(rawCode: String): String =
+        Hashing.sha256Hex(AgentPairingCodeUtils.normalize(rawCode))
+
+    fun httpBase(relayUrl: String): String = relayUrl.trim().trimEnd('/').let {
+        when {
+            it.startsWith("wss://") -> "https://" + it.removePrefix("wss://")
+            it.startsWith("ws://") -> "http://" + it.removePrefix("ws://")
+            else -> it
+        }
+    }
+
+    fun isRelayUrlValid(relayUrl: String): Boolean {
+        val base = httpBase(relayUrl)
+        return base.startsWith("https://") && base.length > "https://".length + 3 && !base.contains(' ')
+    }
+
+    fun roomWebSocketUrl(relayUrl: String, secret: String): String =
+        httpBase(relayUrl).replaceFirst("https://", "wss://") + "/v1/room/" + roomId(secret)
+
+    /** Tautan sekali tempel untuk Controller (alternatif kode). Berisi rahasia permanen: perlakukan seperti kata sandi. */
+    fun pairingLink(relayUrl: String, secret: String, deviceName: String): String {
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        return "dwix://pair?v=1&relay=${enc(httpBase(relayUrl))}&secret=${enc(secret)}&name=${enc(deviceName)}"
+    }
 }

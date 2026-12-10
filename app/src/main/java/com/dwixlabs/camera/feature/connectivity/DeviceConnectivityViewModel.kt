@@ -9,11 +9,9 @@ import com.dwixlabs.camera.core.database.ExcludedNotificationAppEntity
 import com.dwixlabs.camera.core.network.AgentSocketState
 import com.dwixlabs.camera.core.network.protocol.DeviceStatusSyncDto
 import com.dwixlabs.camera.core.network.protocol.LocationUpdateDto
-import com.dwixlabs.camera.core.security.AgentKeystoreManager
+import com.dwixlabs.camera.core.pairing.PairingState
 import com.dwixlabs.camera.core.webrtc.ActiveAgentMediaSession
 import com.dwixlabs.camera.core.webrtc.AgentWebRtcManager
-import com.dwixlabs.camera.core.work.AgentWorkScheduler
-import com.dwixlabs.camera.data.repository.AgentBinding
 import com.dwixlabs.camera.data.repository.AgentCompanionRepository
 import com.dwixlabs.camera.domain.model.IotCompanionSettings
 import com.dwixlabs.camera.domain.model.OperatingMode
@@ -28,15 +26,15 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class DeviceConnectivityUiState(
-    val binding: AgentBinding? = null,
+    val pairing: PairingState? = null,
     val companionSettings: IotCompanionSettings = IotCompanionSettings(),
     val socketState: AgentSocketState = AgentSocketState.UNCONFIGURED,
+    val controllerOnline: Boolean = false,
     val lastTelemetry: DeviceStatusSyncDto? = null,
     val lastLocation: LocationUpdateDto? = null,
     val activeMediaSession: ActiveAgentMediaSession = ActiveAgentMediaSession(),
     val excludedApps: List<ExcludedNotificationAppEntity> = emptyList(),
     val recentCommands: List<AgentCommandEntity> = emptyList(),
-    val keyFingerprint: String = "",
     val feedback: String? = null,
 )
 
@@ -45,19 +43,17 @@ class DeviceConnectivityViewModel @Inject constructor(
     private val companionRepository: AgentCompanionRepository,
     private val cameraSettingsRepository: CameraSettingsRepository,
     private val webRtcManager: AgentWebRtcManager,
-    private val workScheduler: AgentWorkScheduler,
     private val excludedAppDao: ExcludedNotificationAppDao,
     commandDao: AgentCommandDao,
-    keystoreManager: AgentKeystoreManager,
 ) : ViewModel() {
 
     private val feedbackFlow = MutableStateFlow<String?>(null)
-    private val fingerprint = runCatching { keystoreManager.getPublicKeyFingerprint() }.getOrDefault("UNAVAILABLE")
 
     val uiState: StateFlow<DeviceConnectivityUiState> = combine(
-        companionRepository.bindingFlow,
+        companionRepository.pairingState,
         cameraSettingsRepository.companionSettings,
         companionRepository.socketState,
+        companionRepository.controllerOnline,
         companionRepository.lastTelemetry,
         companionRepository.lastLocation,
         webRtcManager.activeSession,
@@ -67,93 +63,71 @@ class DeviceConnectivityViewModel @Inject constructor(
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         DeviceConnectivityUiState(
-            binding = values[0] as AgentBinding?,
+            pairing = values[0] as PairingState,
             companionSettings = values[1] as IotCompanionSettings,
             socketState = values[2] as AgentSocketState,
-            lastTelemetry = values[3] as DeviceStatusSyncDto?,
-            lastLocation = values[4] as LocationUpdateDto?,
-            activeMediaSession = values[5] as ActiveAgentMediaSession,
-            excludedApps = values[6] as List<ExcludedNotificationAppEntity>,
-            recentCommands = values[7] as List<AgentCommandEntity>,
-            keyFingerprint = fingerprint,
-            feedback = values[8] as String?,
+            controllerOnline = values[3] as Boolean,
+            lastTelemetry = values[4] as DeviceStatusSyncDto?,
+            lastLocation = values[5] as LocationUpdateDto?,
+            activeMediaSession = values[6] as ActiveAgentMediaSession,
+            excludedApps = values[7] as List<ExcludedNotificationAppEntity>,
+            recentCommands = values[8] as List<AgentCommandEntity>,
+            feedback = values[9] as String?,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = DeviceConnectivityUiState(keyFingerprint = fingerprint),
+        initialValue = DeviceConnectivityUiState(),
     )
-
-    fun signIn(email: String, password: String) {
-        viewModelScope.launch {
-            companionRepository.signIn(email, password).fold(
-                onSuccess = { feedbackFlow.value = "Operator account linked." },
-                onFailure = { feedbackFlow.value = it.message },
-            )
-        }
-    }
-
-    fun signOut() {
-        viewModelScope.launch {
-            companionRepository.signOut()
-            workScheduler.cancelPeriodicSync()
-            feedbackFlow.value = "Signed out of IoT companion."
-        }
-    }
 
     fun generatePairingCode() {
         viewModelScope.launch {
-            companionRepository.generateAgentPairingCode().fold(
-                onSuccess = { b -> feedbackFlow.value = "Code ${b.activePairingCode} ready (valid 5 min)." },
+            companionRepository.startPairing().fold(
+                onSuccess = { s -> feedbackFlow.value = "Code ${s.activeCode} ready (valid 5 min)." },
                 onFailure = { feedbackFlow.value = it.message },
             )
         }
     }
 
-    fun claimPairingCode(code: String, deviceName: String) {
+    fun cancelPairing() {
+        companionRepository.cancelPairing()
+    }
+
+    fun pairingLink(): String = companionRepository.pairingLink()
+
+    fun onPairingLinkCopied() {
+        feedbackFlow.value = "Pairing link copied. Treat it like a password."
+    }
+
+    fun unpair() {
         viewModelScope.launch {
-            companionRepository.claimControllerPairingCode(code, deviceName).fold(
-                onSuccess = {
-                    val settings = uiState.value.companionSettings
-                    if (!settings.syncPaused) {
-                        workScheduler.schedulePeriodicSync(settings.operatingMode, settings.wifiOnlyMediaSync)
-                    }
-                    feedbackFlow.value = "Device paired with Controller."
-                },
-                onFailure = { feedbackFlow.value = it.message },
-            )
+            companionRepository.unpair()
+            feedbackFlow.value = "Unpaired. The old Controller can no longer connect."
         }
     }
 
-    fun revokeDevice() {
-        viewModelScope.launch {
-            companionRepository.revokeLocally()
-            webRtcManager.stopSession("DEVICE_REVOKED")
-            workScheduler.cancelPeriodicSync()
-            feedbackFlow.value = "Device authorization revoked."
-        }
+    fun saveRelayUrl(url: String) {
+        companionRepository.setRelayUrl(url).fold(
+            onSuccess = { feedbackFlow.value = "Relay address saved." },
+            onFailure = { feedbackFlow.value = it.message },
+        )
+    }
+
+    fun renameDevice(name: String) {
+        companionRepository.renameDevice(name)
+        feedbackFlow.value = "Device name updated."
+    }
+
+    fun setKeepConnected(enabled: Boolean) {
+        companionRepository.setKeepConnected(enabled)
     }
 
     fun setOperatingMode(mode: OperatingMode) {
-        viewModelScope.launch {
-            cameraSettingsRepository.setOperatingMode(mode)
-            val paused = uiState.value.companionSettings.syncPaused
-            if (!paused) {
-                workScheduler.schedulePeriodicSync(mode, uiState.value.companionSettings.wifiOnlyMediaSync)
-            }
-        }
+        viewModelScope.launch { cameraSettingsRepository.setOperatingMode(mode) }
     }
 
     fun setSyncPaused(paused: Boolean) {
-        viewModelScope.launch {
-            cameraSettingsRepository.setSyncPaused(paused)
-            if (paused) {
-                workScheduler.cancelPeriodicSync()
-            } else {
-                val s = uiState.value.companionSettings
-                workScheduler.schedulePeriodicSync(s.operatingMode, s.wifiOnlyMediaSync)
-            }
-        }
+        viewModelScope.launch { cameraSettingsRepository.setSyncPaused(paused) }
     }
 
     fun setWifiOnlyMediaSync(wifiOnly: Boolean) {
@@ -182,7 +156,7 @@ class DeviceConnectivityViewModel @Inject constructor(
 
     fun syncAuthorizedGalleryNow() {
         viewModelScope.launch {
-            companionRepository.syncAuthorizedGalleryNow().fold(
+            companionRepository.syncAuthorizedGalleryNow(force = true).fold(
                 onSuccess = { count -> feedbackFlow.value = "Synced $count authorized media item(s)." },
                 onFailure = { feedbackFlow.value = it.message },
             )

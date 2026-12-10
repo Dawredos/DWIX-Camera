@@ -71,34 +71,71 @@ class AgentProtocolAndPairingTest {
     }
 
     @Test
-    fun `agent pairing session body carries profile and hash for gateway flow B`() {
-        val dto = AgentPairingSessionCreateDto(
-            pairingId = "p1",
-            pairingCodeHash = "a".repeat(64),
-            deviceProfile = DeviceRegistrationDto(
-                deviceId = "dev-1", ownerUid = "uid", customName = "HP", manufacturer = "X", model = "Y",
-                androidVersion = "15", sdkInt = 35, agentAppVersion = "1.0", fcmToken = "tok",
-                authorizationState = "AUTHORIZED", devicePublicKey = "key", pairedAt = 1L,
-            ),
+    fun `gallery metadata carries thumbnail inline`() {
+        val media = GalleryMediaMetadataDto(
+            mediaStoreId = 1L, deviceId = "d", bucketId = "b", albumName = "A", displayName = "x.jpg",
+            mimeType = "image/jpeg", sizeBytes = 1L, width = 1, height = 1, dateTakenMillis = 1L,
+            thumbnailBase64 = "QUJD",
         )
-        val text = json.encodeToString(dto)
-        assertTrue(text.contains("\"deviceProfile\""))
-        assertTrue(text.contains("\"pairingCodeHash\""))
-        assertTrue(text.contains("\"fcmToken\":\"tok\""))
+        assertEquals(media, json.decodeFromString<GalleryMediaMetadataDto>(json.encodeToString(media)))
     }
 
     @Test
-    fun `claim request omits pairingId when null`() {
-        val text = json.encodeToString(
-            PairingClaimRequestDto(
-                pairingCode = "9K4M2P7Q",
-                deviceProfile = DeviceRegistrationDto(
-                    deviceId = "d", ownerUid = "u", customName = "n", manufacturer = "m", model = "m",
-                    androidVersion = "15", sdkInt = 35, agentAppVersion = "1", authorizationState = "AUTHORIZED",
-                    devicePublicKey = "k", pairedAt = 1L,
-                ),
-            ),
+    fun `agent hello has no account or key material`() {
+        val hello = DeviceHelloDto(
+            deviceId = "dev-1", deviceName = "HP", manufacturer = "X", model = "Y",
+            androidVersion = "15", sdkInt = 35, agentAppVersion = "1.1.0",
         )
-        assertFalse(text.contains("pairingId"))
+        val text = json.encodeToString(hello)
+        assertEquals(hello, json.decodeFromString<DeviceHelloDto>(text))
+        assertFalse(text.contains("ownerUid"))
+        assertFalse(text.contains("PublicKey"))
+        assertFalse(text.contains("fcmToken"))
+    }
+
+    @Test
+    fun `pair offer body carries only hash secret and name`() {
+        val offer = PairOfferRequestDto(codeHash = "a".repeat(64), secret = "s", name = "HP")
+        val text = json.encodeToString(offer)
+        assertTrue(text.contains("\"codeHash\""))
+        assertFalse(text.contains("9K4M"))
+        assertEquals(offer, json.decodeFromString<PairOfferRequestDto>(text))
+    }
+
+    @Test
+    fun `new secrets are 43 url-safe characters and unique`() {
+        val secrets = List(20) { RelayProtocol.newSecret() }
+        assertEquals(20, secrets.toSet().size)
+        secrets.forEach { assertTrue(Regex("^[A-Za-z0-9_-]{43}$").matches(it)) }
+    }
+
+    @Test
+    fun `room id and code hash match the relay golden vectors`() {
+        // Nilai yang sama diverifikasi di relay/test (Worker menurunkan roomId dari header Authorization).
+        assertEquals("0wZ0TE37NNKi6AX1QrCrDB", RelayProtocol.roomId("test-secret"))
+        val expected = "8535d842c1f2f4808ce1eeb08dda10695cb751666e3c141c78a05d4ec688f6ac"
+        assertEquals(expected, RelayProtocol.codeHash("9K4M-2P7Q"))
+        assertEquals(RelayProtocol.codeHash("9K4M2P7Q"), RelayProtocol.codeHash(" 9k4m-2p7q "))
+    }
+
+    @Test
+    fun `relay urls are normalised to https and wss`() {
+        assertEquals("https://r.example.dev", RelayProtocol.httpBase("https://r.example.dev/"))
+        assertEquals("https://r.example.dev", RelayProtocol.httpBase("wss://r.example.dev"))
+        assertTrue(RelayProtocol.isRelayUrlValid("https://r.example.dev"))
+        assertFalse(RelayProtocol.isRelayUrlValid(""))
+        assertFalse(RelayProtocol.isRelayUrlValid("http://r.example.dev"))
+        assertEquals(
+            "wss://r.example.dev/v1/room/0wZ0TE37NNKi6AX1QrCrDB",
+            RelayProtocol.roomWebSocketUrl("https://r.example.dev/", "test-secret"),
+        )
+    }
+
+    @Test
+    fun `pairing link encodes relay secret and name`() {
+        val link = RelayProtocol.pairingLink("https://r.example.dev", "abc_-", "Ana's Phone")
+        assertTrue(link.startsWith("dwix://pair?v=1&relay=https%3A%2F%2Fr.example.dev"))
+        assertTrue(link.contains("&secret=abc_-"))
+        assertTrue(link.contains("&name=Ana%27s+Phone"))
     }
 }

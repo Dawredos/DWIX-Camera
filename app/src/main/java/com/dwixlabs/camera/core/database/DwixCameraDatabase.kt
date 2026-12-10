@@ -114,6 +114,10 @@ interface MediaSyncRecordDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(record: MediaSyncRecordEntity)
+
+    /** Controller baru (atau permintaan sinkron penuh) harus menerima ulang semua thumbnail. */
+    @Query("DELETE FROM media_sync_records")
+    suspend fun clearAll()
 }
 
 @Dao

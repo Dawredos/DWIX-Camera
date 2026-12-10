@@ -8,7 +8,8 @@
 /captures/
 .externalNativeBuild/
 .cxx/
-app/google-services.json
+relay/node_modules/
+relay/.wrangler/
 *.jks
 *.keystore
 signing.properties

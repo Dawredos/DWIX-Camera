@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,6 +31,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dwixlabs.camera.BuildConfig
@@ -60,17 +63,37 @@ fun DeviceConnectivityScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val clipboard = LocalClipboardManager.current
 
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var controllerCode by remember { mutableStateOf("") }
-    var customName by remember { mutableStateOf("") }
+    val pairing = uiState.pairing
+    var deviceName by remember(pairing?.deviceName) { mutableStateOf(pairing?.deviceName.orEmpty()) }
+    var relayUrl by remember(pairing?.relayUrl) { mutableStateOf(pairing?.relayUrl.orEmpty()) }
     var excludedPkgInput by remember { mutableStateOf("") }
+    var showUnpairDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.feedback) {
         val msg = uiState.feedback ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearFeedback()
+    }
+
+    if (showUnpairDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            title = { Text("Unpair from Controller?") },
+            text = { Text("The Controller will lose access immediately. You can pair again with a new code.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnpairDialog = false
+                        viewModel.unpair()
+                    },
+                ) { Text("Unpair") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 
     Scaffold(
@@ -95,110 +118,142 @@ fun DeviceConnectivityScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                ConnectivityCard(title = "Companion Identity & Status") {
-                    val binding = uiState.binding
+                ConnectivityCard(title = "Controller Link") {
                     val chipColor = when {
-                        binding?.isRevoked == true -> StudioCoral
-                        binding?.isPaired == true -> StudioEmerald
+                        pairing == null || !pairing.isRelayConfigured -> StudioCoral
+                        pairing.isPaired -> StudioEmerald
                         else -> StudioAmber
                     }
                     val chipLabel = when {
-                        binding == null -> "Not Signed In"
-                        binding.isRevoked -> "Revoked"
-                        binding.isPaired -> "Paired (${if (binding.isLocalOnly) "Local" else "Cloud"})"
-                        else -> "Signed In (Unpaired)"
+                        pairing == null || !pairing.isRelayConfigured -> "Relay not set"
+                        pairing.isPaired && uiState.controllerOnline -> "Paired • Controller online"
+                        pairing.isPaired -> "Paired • waiting for Controller"
+                        pairing.hasActiveCode() -> "Waiting for Controller to enter the code"
+                        else -> "Not paired"
                     }
                     StudioStatusChip(label = chipLabel, color = chipColor)
                     Text(
-                        text = "Keystore EC Key: ${uiState.keyFingerprint} • Socket: ${uiState.socketState.name} • Protocol v${BuildConfig.PROTOCOL_VERSION}",
+                        text = "Socket: ${uiState.socketState.name} • Protocol v${BuildConfig.PROTOCOL_VERSION} • No account, no key pair",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (binding != null) {
-                        Text("Account: ${binding.email}", style = MaterialTheme.typography.bodyMedium)
-                        Text("Device ID: ${binding.deviceId}", style = MaterialTheme.typography.labelSmall)
+                    if (pairing != null) {
+                        Text("Device: ${pairing.deviceName}", style = MaterialTheme.typography.bodyMedium)
+                        Text("Device ID: ${pairing.deviceId}", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
 
-            if (uiState.binding == null) {
-                item {
-                    ConnectivityCard(title = "Sign In to DWIX Account") {
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it },
-                            label = { Text("Operator Email") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+            item {
+                ConnectivityCard(title = "Pair with DWIX Remote Controller") {
+                    if (pairing?.isBuiltIn == true) {
+                        Text(
+                            text = "This build is pre-paired with DWIX Remote Controller. It connects automatically: no code, QR, or login.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password (8+ chars)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                    } else {
+                    if (pairing?.hasActiveCode() == true) {
+                        Text(
+                            text = pairing.activeCode.orEmpty(),
+                            style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = StudioAmber,
                         )
+                        Text(
+                            text = "Enter this code in DWIX Remote Controller within 5 minutes. It works once.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = viewModel::cancelPairing) { Text("Cancel Code") }
+                    } else {
+                        Text(
+                            text = if (pairing?.isPaired == true) {
+                                "Connected automatically on every start. Generate a code to add another Controller."
+                            } else {
+                                "Generate a code, then type it into DWIX Remote Controller. No login needed."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { viewModel.signIn(email, password) },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = viewModel::generatePairingCode,
+                            enabled = pairing?.isRelayConfigured == true,
                         ) {
-                            Text("Link Operator Account")
+                            Text(if (pairing?.isPaired == true) "Add Controller" else "Generate Code")
+                        }
+                        if (pairing?.isRelayConfigured == true) {
+                            FilledTonalButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(viewModel.pairingLink()))
+                                    viewModel.onPairingLinkCopied()
+                                },
+                            ) {
+                                Text("Copy Link")
+                            }
                         }
                     }
-                }
-            } else {
-                item {
-                    ConnectivityCard(title = "Pair with DWIX Remote Controller") {
-                        uiState.binding?.activePairingCode?.let { code ->
+                    if (pairing?.isPaired == true) {
+                        OutlinedButton(
+                            onClick = { showUnpairDialog = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Text("Unpair")
+                        }
+                    }
+
+                    }
+
+                    OutlinedTextField(
+                        value = deviceName,
+                        onValueChange = { deviceName = it },
+                        label = { Text("Device name shown on Controller") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FilledTonalButton(onClick = { viewModel.renameDevice(deviceName) }) { Text("Save Name") }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Stay connected in background", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Agent Pairing Code: $code",
-                                style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
-                                color = StudioAmber,
+                                "Keeps one idle connection so the Controller can reach this phone. Turn off to connect only while the app is open.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = viewModel::generatePairingCode) {
-                                Text("Generate Code")
-                            }
-                            OutlinedButton(onClick = viewModel::signOut) {
-                                Text("Sign Out")
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = controllerCode,
-                            onValueChange = { controllerCode = it.uppercase() },
-                            label = { Text("Or Enter Controller Code (XXXX-XXXX)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                        Switch(
+                            checked = pairing?.keepConnected ?: true,
+                            onCheckedChange = viewModel::setKeepConnected,
                         )
-                        OutlinedTextField(
-                            value = customName,
-                            onValueChange = { customName = it },
-                            label = { Text("Custom Device Name (optional)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { viewModel.claimPairingCode(controllerCode, customName) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Pair Device")
-                            }
-                            if (uiState.binding?.isPaired == true) {
-                                OutlinedButton(
-                                    onClick = viewModel::revokeDevice,
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                ) {
-                                    Text("Revoke")
-                                }
-                            }
-                        }
                     }
                 }
+            }
 
+            item {
+                ConnectivityCard(title = "Advanced: Relay Address") {
+                    Text(
+                        text = "Your DWIX relay (Cloudflare Worker). Use the same address in DWIX Remote Controller.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = relayUrl,
+                        onValueChange = { relayUrl = it },
+                        label = { Text("https://your-relay.workers.dev") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FilledTonalButton(onClick = { viewModel.saveRelayUrl(relayUrl) }) { Text("Save Relay") }
+                }
+            }
+
+            if (pairing?.isPaired == true) {
                 item {
                     ConnectivityCard(title = "Sync Diagnostics (Status, Location & Gallery)") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

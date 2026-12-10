@@ -7,8 +7,8 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjection
 import androidx.core.content.ContextCompat
 import com.dwixlabs.camera.BuildConfig
-import com.dwixlabs.camera.core.network.AgentApiService
 import com.dwixlabs.camera.core.network.AgentWebSocketClient
+import com.dwixlabs.camera.core.network.RelayHttpClient
 import com.dwixlabs.camera.core.network.protocol.RtcIceCandidateDto
 import com.dwixlabs.camera.core.network.protocol.RtcQualityUpdateDto
 import com.dwixlabs.camera.core.network.protocol.RtcSdpDto
@@ -61,7 +61,7 @@ data class ActiveAgentMediaSession(
 class AgentWebRtcManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val webSocketClient: AgentWebSocketClient,
-    private val apiService: AgentApiService,
+    private val relayHttp: RelayHttpClient,
     private val json: Json,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -298,7 +298,7 @@ class AgentWebRtcManager @Inject constructor(
     }
 
     private suspend fun buildIceServers(): List<PeerConnection.IceServer> {
-        val remote = runCatching { apiService.getIceServers().body()?.iceServers.orEmpty() }.getOrDefault(emptyList())
+        val remote = relayHttp.fetchIceServers()
         if (remote.isNotEmpty()) {
             return remote.map { dto ->
                 PeerConnection.IceServer.builder(dto.urls).apply {
@@ -312,13 +312,19 @@ class AgentWebRtcManager @Inject constructor(
             add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
             if (BuildConfig.TURN_URL.isNotBlank()) {
                 add(
-                    PeerConnection.IceServer.builder(BuildConfig.TURN_URL).apply {
+                    PeerConnection.IceServer.builder(normalizeIceUrl(BuildConfig.TURN_URL)).apply {
                         if (BuildConfig.TURN_USERNAME.isNotBlank()) setUsername(BuildConfig.TURN_USERNAME)
                         if (BuildConfig.TURN_CREDENTIAL.isNotBlank()) setPassword(BuildConfig.TURN_CREDENTIAL)
                     }.createIceServer(),
                 )
             }
         }
+    }
+
+    /** WebRTC menolak URL tanpa skema ("host:3478"); anggap TURN bila skema tidak ditulis. */
+    private fun normalizeIceUrl(raw: String): String {
+        val url = raw.trim()
+        return if (url.startsWith("turn:") || url.startsWith("turns:") || url.startsWith("stun:")) url else "turn:$url"
     }
 
     private fun createCameraCapturer(preferFront: Boolean): CameraVideoCapturer? {

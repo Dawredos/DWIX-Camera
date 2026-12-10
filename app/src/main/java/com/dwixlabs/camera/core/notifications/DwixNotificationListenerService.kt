@@ -7,17 +7,15 @@ import android.service.notification.StatusBarNotification
 import com.dwixlabs.camera.core.database.ExcludedNotificationAppDao
 import com.dwixlabs.camera.core.datastore.CameraPreferencesDataStore
 import com.dwixlabs.camera.core.network.AgentWebSocketClient
+import com.dwixlabs.camera.core.network.protocol.Hashing
 import com.dwixlabs.camera.core.network.protocol.NotificationSyncDto
-import com.dwixlabs.camera.core.security.AgentKeystoreManager
-import com.dwixlabs.camera.data.repository.AgentCompanionRepository
-import com.google.firebase.firestore.FirebaseFirestore
+import com.dwixlabs.camera.core.pairing.PairingStore
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -27,9 +25,8 @@ class DwixNotificationListenerService : NotificationListenerService() {
 
     @Inject lateinit var excludedAppDao: ExcludedNotificationAppDao
     @Inject lateinit var preferencesDataStore: CameraPreferencesDataStore
-    @Inject lateinit var companionRepository: AgentCompanionRepository
+    @Inject lateinit var pairingStore: PairingStore
     @Inject lateinit var webSocketClient: AgentWebSocketClient
-    @Inject lateinit var keystoreManager: AgentKeystoreManager
     @Inject lateinit var json: Json
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,8 +66,8 @@ class DwixNotificationListenerService : NotificationListenerService() {
         val companionPrefs = preferencesDataStore.companionSettings.first()
         if (companionPrefs.syncPaused) return false
 
-        val binding = companionRepository.getActiveBinding() ?: return false
-        if (!binding.isPaired || binding.isRevoked) return false
+        val pairing = pairingStore.current
+        if (!pairing.isPaired) return false
 
         val excluded = excludedAppDao.getExcludedPackages().toSet()
         if (posted.packageName in excluded) return false
@@ -88,10 +85,10 @@ class DwixNotificationListenerService : NotificationListenerService() {
         val title = if (redacted) null else extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = if (redacted) null else extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
 
-        val notificationId = keystoreManager.sha256Hex("${posted.key}:${posted.postTime}").take(24)
+        val notificationId = Hashing.sha256Hex("${posted.key}:${posted.postTime}").take(24)
         val dto = NotificationSyncDto(
             notificationId = notificationId,
-            deviceId = binding.deviceId,
+            deviceId = pairing.deviceId,
             packageName = posted.packageName,
             appName = appLabel,
             title = title,
@@ -103,35 +100,8 @@ class DwixNotificationListenerService : NotificationListenerService() {
             isRead = false,
         )
 
-        // Jika WebSocket tersambung, gateway yang menulis ke Firestore. Tulis langsung hanya sebagai cadangan.
-        val sentViaGateway = webSocketClient.sendFrame("NOTIFICATION_SYNC", json.encodeToString(dto))
-        if (!sentViaGateway && !binding.isLocalOnly) {
-            // Peta eksplisit: properti Kotlin "isRead"/"isOngoing" akan berubah nama oleh mapper Firestore bila memakai objek langsung.
-            runCatching {
-                FirebaseFirestore.getInstance()
-                    .collection("users").document(binding.ownerUid)
-                    .collection("devices").document(binding.deviceId)
-                    .collection("notifications").document(notificationId)
-                    .set(
-                        mapOf(
-                            "protocolVersion" to dto.protocolVersion,
-                            "notificationId" to dto.notificationId,
-                            "deviceId" to dto.deviceId,
-                            "packageName" to dto.packageName,
-                            "appName" to dto.appName,
-                            "title" to dto.title,
-                            "content" to dto.content,
-                            "category" to dto.category,
-                            "postedAt" to dto.postedAt,
-                            "isOngoing" to dto.isOngoing,
-                            "isSensitiveRedacted" to dto.isSensitiveRedacted,
-                            "isRead" to false,
-                        ),
-                    )
-                    .await()
-            }
-        }
-        return true
+        // Hanya terkirim bila WebSocket tersambung; notifikasi tidak disimpan di server mana pun.
+        return webSocketClient.sendFrame("NOTIFICATION_SYNC", json.encodeToString(dto))
     }
 
     companion object {

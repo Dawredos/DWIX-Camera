@@ -2,15 +2,12 @@ package com.dwixlabs.camera.di
 
 import android.content.Context
 import androidx.room.Room
-import com.dwixlabs.camera.BuildConfig
 import com.dwixlabs.camera.core.database.AgentCommandDao
 import com.dwixlabs.camera.core.database.AuthorizedAlbumDao
 import com.dwixlabs.camera.core.database.DwixCameraDatabase
 import com.dwixlabs.camera.core.database.ExcludedNotificationAppDao
 import com.dwixlabs.camera.core.database.FavoriteMediaDao
 import com.dwixlabs.camera.core.database.MediaSyncRecordDao
-import com.dwixlabs.camera.core.network.AgentApiService
-import com.dwixlabs.camera.core.network.AgentAuthInterceptor
 import com.dwixlabs.camera.data.repository.CameraSettingsRepositoryImpl
 import com.dwixlabs.camera.data.repository.GalleryRepository
 import com.dwixlabs.camera.data.repository.MediaStoreGalleryRepository
@@ -27,11 +24,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.ConnectionSpec
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -49,33 +42,13 @@ object CameraCoreModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(authInterceptor: AgentAuthInterceptor): OkHttpClient {
-        val logging = HttpLoggingInterceptor().apply {
-            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
-        }
-        return OkHttpClient.Builder()
+    fun provideOkHttpClient(): OkHttpClient =
+        OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
-            .addInterceptor(authInterceptor)
-            .addInterceptor(logging)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .build()
-    }
-
-    @Provides
-    @Singleton
-    fun provideRetrofit(client: OkHttpClient, json: Json): Retrofit =
-        Retrofit.Builder()
-            .baseUrl(BuildConfig.GATEWAY_BASE_URL)
-            .client(client)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
-
-    @Provides
-    @Singleton
-    fun provideAgentApiService(retrofit: Retrofit): AgentApiService =
-        retrofit.create(AgentApiService::class.java)
 
     @Provides
     @Singleton

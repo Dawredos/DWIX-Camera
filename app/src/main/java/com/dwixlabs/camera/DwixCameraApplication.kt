@@ -1,8 +1,7 @@
 package com.dwixlabs.camera
 
 import android.app.Application
-import androidx.hilt.work.HiltWorkerFactory
-import androidx.work.Configuration
+import com.dwixlabs.camera.core.pairing.PairingStore
 import com.dwixlabs.camera.data.repository.AgentCompanionRepository
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -12,27 +11,22 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
-class DwixCameraApplication : Application(), Configuration.Provider {
+class DwixCameraApplication : Application() {
 
     @Inject
-    lateinit var workerFactory: HiltWorkerFactory
+    lateinit var pairingStore: PairingStore
 
+    // Lazy: aplikasi yang belum dipasangkan tidak perlu membangun grafik koneksi sama sekali.
     @Inject
-    lateinit var companionRepository: AgentCompanionRepository
+    lateinit var companionRepository: dagger.Lazy<AgentCompanionRepository>
 
     override fun onCreate() {
         super.onCreate()
-        // Setelah proses app dimatikan sistem, sambungkan lagi ke gateway agar command tetap diterima.
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching {
-                companionRepository.refreshPairingState()
-                companionRepository.ensureConnected()
+        // Setelah proses dimatikan sistem, sambungkan lagi ke relay hanya jika memang sudah dipasangkan.
+        if (pairingStore.current.isPaired) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { companionRepository.get().ensureConnected() }
             }
         }
     }
-
-    override val workManagerConfiguration: Configuration
-        get() = Configuration.Builder()
-            .setWorkerFactory(workerFactory)
-            .build()
 }

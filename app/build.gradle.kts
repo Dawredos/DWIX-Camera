@@ -9,10 +9,6 @@ plugins {
     alias(libs.plugins.hilt.android)
 }
 
-if (file("google-services.json").exists()) {
-    apply(plugin = libs.plugins.google.services.get().pluginId)
-}
-
 val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) {
@@ -27,9 +23,10 @@ val signingProps = Properties().apply {
     }
 }
 
-val hasGoogleServices = file("google-services.json").exists()
-val gatewayBaseUrl = localProps.getProperty("GATEWAY_BASE_URL") ?: "https://api.dwixlabs.invalid/v1/"
-val webSocketUrl = localProps.getProperty("WEBSOCKET_URL") ?: "wss://api.dwixlabs.invalid/v1/ws"
+// Alamat relay (Cloudflare Worker), tanpa path. Boleh dikosongkan lalu diisi dari layar Device Connectivity.
+val relayUrl = (localProps.getProperty("RELAY_URL") ?: "").trim().trimEnd('/')
+// Rahasia pairing bawaan (43 karakter base64url). Jika diisi, aplikasi otomatis terpasang tanpa kode/QR/login.
+val pairSecret = (localProps.getProperty("PAIR_SECRET") ?: "").trim()
 val turnUrl = localProps.getProperty("TURN_URL") ?: ""
 val turnUsername = localProps.getProperty("TURN_USERNAME") ?: ""
 val turnCredential = localProps.getProperty("TURN_CREDENTIAL") ?: ""
@@ -42,14 +39,18 @@ android {
         applicationId = "com.dwixlabs.camera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0-phase9"
+        versionCode = 3
+        versionName = "1.1.0-lite"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("boolean", "FIREBASE_CONFIGURED", hasGoogleServices.toString())
-        buildConfigField("String", "GATEWAY_BASE_URL", "\"$gatewayBaseUrl\"")
-        buildConfigField("String", "WEBSOCKET_URL", "\"$webSocketUrl\"")
+        // WebRTC adalah porsi terbesar APK. Perangkat x86 hanya emulator, jadi dibuang.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        buildConfigField("String", "RELAY_URL", "\"$relayUrl\"")
+        buildConfigField("String", "PAIR_SECRET", "\"$pairSecret\"")
         buildConfigField("String", "TURN_URL", "\"$turnUrl\"")
         buildConfigField("String", "TURN_USERNAME", "\"$turnUsername\"")
         buildConfigField("String", "TURN_CREDENTIAL", "\"$turnCredential\"")
@@ -130,35 +131,24 @@ dependencies {
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.camera.extensions)
+    // CameraX mengekspos ListenableFuture di API publiknya; kompilator Kotlin butuh class-nya di classpath.
+    implementation(libs.guava)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.navigation.compose)
-    implementation(libs.androidx.hilt.work)
-    ksp(libs.androidx.hilt.compiler)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
     implementation(libs.androidx.datastore.preferences)
-    implementation(libs.androidx.work.runtime.ktx)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
-    implementation(libs.retrofit.core)
-    implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.okhttp.core)
-    implementation(libs.okhttp.logging)
 
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.auth.ktx)
-    implementation(libs.firebase.firestore.ktx)
-    implementation(libs.firebase.messaging.ktx)
-    implementation(libs.firebase.storage.ktx)
-
-    implementation(libs.play.services.location)
     implementation(libs.stream.webrtc)
 
     testImplementation(libs.junit)

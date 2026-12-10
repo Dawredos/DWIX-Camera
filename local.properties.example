@@ -1,7 +1,7 @@
 # Local environment configuration (DO NOT COMMIT)
 # sdk.dir=C\:\\Users\\YourUser\\AppData\\Local\\Android\\Sdk
-# GATEWAY_BASE_URL=https://your-free-worker.workers.dev/v1/
-# WEBSOCKET_URL=wss://your-free-worker.workers.dev/v1/ws
+# RELAY_URL=https://dwix-relay.your-name.workers.dev   (opsional, bisa diisi dari dalam aplikasi)
 # TURN_URL=turn:global.relay.metered.ca:80
 # TURN_USERNAME=your_metered_username
 # TURN_CREDENTIAL=your_metered_credential
+# PAIR_SECRET=<43 karakter dari: openssl rand -base64 32 | tr "+/" "-_" | tr -d "=">  (pairing bawaan, sama di Camera dan Controller)
