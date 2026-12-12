@@ -20,8 +20,8 @@ workflows:
         RELAY_URL: "https://dwix-camera.dtechhub-official.workers.dev"
         # TURN (ExpressTURN) - sama dengan Controller.
         TURN_URL: "free.expressturn.com:3478"
-        TURN_USERNAME: "000000002112172161"
-        TURN_CREDENTIAL: "+HYg0qn3NyFipx8PiJlLmRkKw1c="
+        TURN_USERNAME: "000000002112463712"
+        TURN_CREDENTIAL: "i0D9RnFhOzThmGErB5WtnXOwzdo="
     cache:
       cache_paths:
         - ~/.gradle/caches
