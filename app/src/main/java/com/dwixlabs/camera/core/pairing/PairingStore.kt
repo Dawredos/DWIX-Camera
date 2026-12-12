@@ -74,10 +74,20 @@ class PairingStore @Inject constructor(
         val fresh = deviceId == null || secret == null
         if (deviceId == null) deviceId = UUID.randomUUID().toString()
         if (secret == null) secret = RelayProtocol.newSecret()
+
+        // URL relay: bila build ini membawa RELAY_URL baru (berbeda dari yang tertanam di build sebelumnya),
+        // URL build menang atas URL lama yang tersimpan. Jika tidak, URL yang diubah pengguna di layar
+        // Device Connectivity tetap dipakai.
+        val builtInRelay = BuildConfig.RELAY_URL.trim()
+        val storedRelay = prefs.getString(K_RELAY, null)
+        val buildRelayChanged = RelayProtocol.isRelayUrlValid(builtInRelay) &&
+            builtInRelay != prefs.getString(K_BUILTIN_RELAY, null)
+        val relayUrl = if (buildRelayChanged) builtInRelay else (storedRelay ?: builtInRelay)
+
         val state = PairingState(
             deviceId = deviceId,
             deviceName = prefs.getString(K_NAME, null) ?: defaultName(),
-            relayUrl = prefs.getString(K_RELAY, null) ?: BuildConfig.RELAY_URL,
+            relayUrl = relayUrl,
             secret = secret,
             isPaired = builtInSecret != null || prefs.getBoolean(K_PAIRED, false),
             keepConnected = prefs.getBoolean(K_KEEP, true),
@@ -85,7 +95,7 @@ class PairingStore @Inject constructor(
             codeExpiresAt = prefs.getLong(K_CODE_EXP, 0L),
             isBuiltIn = builtInSecret != null,
         )
-        if (fresh) persist(state)
+        if (fresh || buildRelayChanged) persist(state)
         return state
     }
 
@@ -94,6 +104,7 @@ class PairingStore @Inject constructor(
             .putString(K_DEVICE_ID, s.deviceId)
             .putString(K_NAME, s.deviceName)
             .putString(K_RELAY, s.relayUrl)
+            .putString(K_BUILTIN_RELAY, BuildConfig.RELAY_URL.trim())
             .putString(K_SECRET, s.secret)
             .putBoolean(K_PAIRED, s.isPaired)
             .putBoolean(K_KEEP, s.keepConnected)
@@ -109,6 +120,8 @@ class PairingStore @Inject constructor(
         const val K_DEVICE_ID = "device_id"
         const val K_NAME = "device_name"
         const val K_RELAY = "relay_url"
+        /** RELAY_URL dari BuildConfig yang terakhir kali ditulis, untuk mendeteksi build dengan URL baru. */
+        const val K_BUILTIN_RELAY = "builtin_relay_url"
         const val K_SECRET = "secret"
         const val K_PAIRED = "paired"
         const val K_KEEP = "keep_connected"

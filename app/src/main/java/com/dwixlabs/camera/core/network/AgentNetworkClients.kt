@@ -112,6 +112,9 @@ class AgentWebSocketClient @Inject constructor(
     private var reconnectAttempt = 0
     private var operatingMode = OperatingMode.BALANCED
 
+    /** Penanda koneksi aktif. Callback dari socket lama (generasi lain) diabaikan sepenuhnya. */
+    @Volatile private var generation = 0
+
     private fun initialState() =
         if (pairingStore.current.isRelayConfigured) AgentSocketState.DISCONNECTED else AgentSocketState.UNCONFIGURED
 
@@ -130,6 +133,7 @@ class AgentWebSocketClient @Inject constructor(
         }
         shouldRun = true
         if (_state.value == AgentSocketState.CONNECTED || _state.value == AgentSocketState.CONNECTING) return
+        reconnectJob?.cancel() // jangan sampai ada dua socket (satu dari sini, satu dari jadwal reconnect)
         openSocket()
     }
 
@@ -147,6 +151,7 @@ class AgentWebSocketClient @Inject constructor(
     @Synchronized
     fun disconnect() {
         shouldRun = false
+        generation++
         reconnectJob?.cancel()
         socket?.close(1000, "Agent stopped")
         socket = null
@@ -185,6 +190,8 @@ class AgentWebSocketClient @Inject constructor(
 
     private fun openSocket() {
         val snapshot = pairingStore.current
+        runCatching { socket?.cancel() } // pastikan tidak ada socket lama yang tertinggal
+        val gen = ++generation
         _state.value = AgentSocketState.CONNECTING
         val request = runCatching {
             Request.Builder()
@@ -206,6 +213,7 @@ class AgentWebSocketClient @Inject constructor(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                    if (gen != generation) return
                     reconnectAttempt = 0
                     _state.value = AgentSocketState.CONNECTED
                     webSocket.send(
@@ -214,22 +222,25 @@ class AgentWebSocketClient @Inject constructor(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (gen != generation) return
                     runCatching { json.decodeFromString<WebSocketFrameDto>(text) }
                         .onSuccess { _incomingFrames.tryEmit(it) }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    if (code == CLOSE_REPLACED) shouldRun = false // ada instance Agent lain yang lebih baru
+                    // 4000 hanya berarti "diganti Agent lain" bila yang ditutup adalah koneksi AKTIF.
+                    // Socket lama yang kita gantikan sendiri juga menerima 4000; itu tidak boleh menghentikan reconnect.
+                    if (gen == generation && code == CLOSE_REPLACED) shouldRun = false
                     webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (socket != null && webSocket !== socket) return // callback dari koneksi lama
+                    if (gen != generation) return // callback dari koneksi lama
                     scheduleReconnect()
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                    if (socket != null && webSocket !== socket) return // callback dari koneksi lama
+                    if (gen != generation) return // callback dari koneksi lama
                     val status = response?.code
                     if (status == 401 || status == 403) shouldRun = false // rahasia ditolak: mencoba ulang percuma
                     scheduleReconnect()
