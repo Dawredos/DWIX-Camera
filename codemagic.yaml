@@ -1,10 +1,11 @@
 # DWIX Camera - build Android di Codemagic (mac_mini_m2).
 # Start build manual: Start new build -> pilih branch & workflow.
 #
-# Relay DWIX (folder relay/) dipakai bersama DWIX Remote Controller. Tanpa Firebase, tanpa google-services.json.
-# TURN ditulis di vars di bawah. Repo HARUS privat.
-
-# PAIR_SECRET: isi sebagai variabel rahasia di Codemagic (bukan di file ini), nilainya sama dengan di Controller.
+# Gateway DIPAKAI BERSAMA dengan DWIX Remote Controller (satu Worker Cloudflare).
+# Tanpa group (group Codemagic butuh langganan):
+# - app/google-services.json milik com.dwixlabs.camera DI-COMMIT di repo (bukan rahasia).
+#   Alternatif: isi env var GOOGLE_SERVICES_JSON_BASE64 di app settings, nanti menimpa file repo.
+# - TURN ExpressTURN ditulis di vars di bawah (sama dengan Controller). Repo HARUS privat.
 
 workflows:
   android-debug:
@@ -12,33 +13,35 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
-      # Grup variabel dari dashboard Codemagic (berisi PAIR_SECRET). Nama grup harus sama persis.
-      groups:
-        - dwix_secrets
       java: 17
       vars:
-        RELAY_URL: "https://dwix-camera.dtechhub-official.workers.dev"
+        GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
+        WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
         # TURN (ExpressTURN) - sama dengan Controller.
         TURN_URL: "free.expressturn.com:3478"
-        TURN_USERNAME: "000000002112463712"
-        TURN_CREDENTIAL: "i0D9RnFhOzThmGErB5WtnXOwzdo="
+        TURN_USERNAME: "000000002112172161"
+        TURN_CREDENTIAL: "+HYg0qn3NyFipx8PiJlLmRkKw1c="
     cache:
       cache_paths:
         - ~/.gradle/caches
         - ~/.gradle/wrapper
     scripts:
-      - name: Configure local.properties
+      - name: Configure local.properties & Firebase config
         script: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           {
             [ -n "$SDK_DIR" ] && echo "sdk.dir=$SDK_DIR"
-            [ -n "${RELAY_URL:-}" ] && echo "RELAY_URL=$RELAY_URL"
-            [ -n "${PAIR_SECRET:-}" ] && echo "PAIR_SECRET=$PAIR_SECRET"
+            [ -n "${GATEWAY_BASE_URL:-}" ] && echo "GATEWAY_BASE_URL=$GATEWAY_BASE_URL"
+            [ -n "${WEBSOCKET_URL:-}" ] && echo "WEBSOCKET_URL=$WEBSOCKET_URL"
             [ -n "${TURN_URL:-}" ] && echo "TURN_URL=$TURN_URL"
             [ -n "${TURN_USERNAME:-}" ] && echo "TURN_USERNAME=$TURN_USERNAME"
             [ -n "${TURN_CREDENTIAL:-}" ] && echo "TURN_CREDENTIAL=$TURN_CREDENTIAL"
           } > local.properties
 
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          fi
+          [ -f app/google-services.json ] || echo "PERINGATAN: app/google-services.json tidak ada. APK tetap jadi, tapi tanpa Firebase (mode lokal)."
 
       - name: Ensure Gradle Wrapper exists
         script: |
@@ -64,20 +67,18 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
-      # Grup variabel dari dashboard Codemagic (berisi PAIR_SECRET). Nama grup harus sama persis.
-      groups:
-        - dwix_secrets
       java: 17
       # Upload keystore di Codemagic UI -> Code signing identities -> Android keystores
       # dengan reference name "dwix_keystore" (atau ganti nama di bawah).
       android_signing:
         - dwix_keystore
       vars:
-        RELAY_URL: "https://dwix-camera.dtechhub-official.workers.dev"
+        GATEWAY_BASE_URL: "https://dwix-gateway.dtechhub-official.workers.dev/v1/"
+        WEBSOCKET_URL: "wss://dwix-gateway.dtechhub-official.workers.dev/v1/ws"
         # TURN (ExpressTURN) - sama dengan Controller.
         TURN_URL: "free.expressturn.com:3478"
-        TURN_USERNAME: "000000002112463712"
-        TURN_CREDENTIAL: "i0D9RnFhOzThmGErB5WtnXOwzdo="
+        TURN_USERNAME: "000000002112172161"
+        TURN_CREDENTIAL: "+HYg0qn3NyFipx8PiJlLmRkKw1c="
     cache:
       cache_paths:
         - ~/.gradle/caches
@@ -86,19 +87,24 @@ workflows:
       - name: Validate release configuration
         script: |
           [ -n "${CM_KEYSTORE_PATH:-}" ] || { echo "Keystore dwix_keystore belum terpasang"; exit 1; }
+          [ -n "${GATEWAY_BASE_URL:-}" ] && [ -n "${WEBSOCKET_URL:-}" ] || { echo "GATEWAY_BASE_URL / WEBSOCKET_URL belum diisi"; exit 1; }
+          [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ] || [ -f app/google-services.json ] || { echo "app/google-services.json belum ada di repo"; exit 1; }
 
-      - name: Configure local.properties & signing.properties
+      - name: Configure local.properties, signing.properties & Firebase config
         script: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           {
             [ -n "$SDK_DIR" ] && echo "sdk.dir=$SDK_DIR"
-            echo "RELAY_URL=$RELAY_URL"
-            [ -n "${PAIR_SECRET:-}" ] && echo "PAIR_SECRET=$PAIR_SECRET"
+            echo "GATEWAY_BASE_URL=$GATEWAY_BASE_URL"
+            echo "WEBSOCKET_URL=$WEBSOCKET_URL"
             [ -n "${TURN_URL:-}" ] && echo "TURN_URL=$TURN_URL"
             [ -n "${TURN_USERNAME:-}" ] && echo "TURN_USERNAME=$TURN_USERNAME"
             [ -n "${TURN_CREDENTIAL:-}" ] && echo "TURN_CREDENTIAL=$TURN_CREDENTIAL"
           } > local.properties
 
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          fi
 
           {
             echo "storeFile=$CM_KEYSTORE_PATH"
