@@ -28,6 +28,7 @@ object ImageFilterProcessor {
     fun buildAndroidColorMatrix(
         preset: CameraFilterPreset,
         adjustments: FilterAdjustments,
+        extraColorMatrix: ColorMatrix? = null,
     ): ColorMatrix {
         val result = ColorMatrix()
 
@@ -109,6 +110,9 @@ object ImageFilterProcessor {
             result.postConcat(temperatureMatrix(adjustments.temperature * 0.45f))
         }
 
+        // 3. Cute filter (CuteLookEngine), digabung ke matrix yang sama -> tanpa pass tambahan
+        extraColorMatrix?.let { result.postConcat(it) }
+
         return result
     }
 
@@ -116,8 +120,9 @@ object ImageFilterProcessor {
         source: Bitmap,
         preset: CameraFilterPreset,
         adjustments: FilterAdjustments,
+        extraColorMatrix: ColorMatrix? = null,
     ): Bitmap {
-        if (preset == CameraFilterPreset.NATURAL && adjustments.isNeutral) {
+        if (preset == CameraFilterPreset.NATURAL && adjustments.isNeutral && extraColorMatrix == null) {
             return source
         }
         val output = Bitmap.createBitmap(
@@ -127,7 +132,7 @@ object ImageFilterProcessor {
         )
         val canvas = Canvas(output)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(buildAndroidColorMatrix(preset, adjustments))
+            colorFilter = ColorMatrixColorFilter(buildAndroidColorMatrix(preset, adjustments, extraColorMatrix))
         }
         canvas.drawBitmap(source, 0f, 0f, paint)
 

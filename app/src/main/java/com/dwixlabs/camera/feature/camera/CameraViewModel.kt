@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import com.dwixlabs.camera.core.camera.CameraMediaSaver
 import com.dwixlabs.camera.domain.model.CameraAspectRatio
 import com.dwixlabs.camera.domain.model.CameraCapabilities
+import com.dwixlabs.camera.domain.model.CameraLook
 import com.dwixlabs.camera.domain.model.CameraCaptureMode
 import com.dwixlabs.camera.domain.model.CameraFilterPreset
 import com.dwixlabs.camera.domain.model.CameraLensFacing
@@ -181,11 +182,12 @@ class CameraViewModel @Inject constructor(
 
     fun selectMode(mode: CameraCaptureMode) {
         if (uiState.value.isRecordingVideo) return
+        val previousMode = uiState.value.captureMode
         ephemeral.update { it.copy(captureMode = mode) }
         val settings = uiState.value.settings
         if (mode == CameraCaptureMode.SQUARE) {
             viewModelScope.launch { cameraSettingsRepository.setAspectRatio(CameraAspectRatio.RATIO_1_1) }
-        } else if (settings.aspectRatio == CameraAspectRatio.RATIO_1_1) {
+        } else if (previousMode == CameraCaptureMode.SQUARE && settings.aspectRatio == CameraAspectRatio.RATIO_1_1) {
             // Keluar dari mode kotak: kembalikan rasio, kalau tidak foto/video tetap 1:1.
             viewModelScope.launch { cameraSettingsRepository.setAspectRatio(CameraAspectRatio.RATIO_4_3) }
         }
@@ -199,6 +201,10 @@ class CameraViewModel @Inject constructor(
             FlashMode.TORCH -> FlashMode.OFF
         }
         viewModelScope.launch { cameraSettingsRepository.setFlashMode(next) }
+    }
+
+    fun setAspectRatio(ratio: CameraAspectRatio) {
+        viewModelScope.launch { cameraSettingsRepository.setAspectRatio(ratio) }
     }
 
     fun cycleAspectRatio() {
@@ -273,6 +279,8 @@ class CameraViewModel @Inject constructor(
         context: Context,
         imageCapture: ImageCapture?,
         videoCapture: VideoCapture<Recorder>?,
+        // Dibaca saat foto benar-benar diambil (termasuk setelah hitung mundur timer).
+        lookProvider: () -> CameraLook = { CameraLook.None },
     ) {
         val state = uiState.value
         if (state.captureMode == CameraCaptureMode.VIDEO) {
@@ -292,14 +300,14 @@ class CameraViewModel @Inject constructor(
                     delay(1_000L)
                 }
                 ephemeral.update { it.copy(countdownSecondsLeft = 0) }
-                executePhotoCapture(context, captureUseCase)
+                executePhotoCapture(context, captureUseCase, lookProvider())
             }
         } else {
-            executePhotoCapture(context, captureUseCase)
+            executePhotoCapture(context, captureUseCase, lookProvider())
         }
     }
 
-    private fun executePhotoCapture(context: Context, imageCapture: ImageCapture) {
+    private fun executePhotoCapture(context: Context, imageCapture: ImageCapture, look: CameraLook) {
         val state = uiState.value
         ephemeral.update { it.copy(isCapturingPhoto = true) }
 
@@ -320,6 +328,7 @@ class CameraViewModel @Inject constructor(
                             filter = state.selectedFilter,
                             adjustments = state.adjustments,
                             mirrorHorizontally = state.activeLens == CameraLensFacing.FRONT,
+                            look = look,
                         )
                         image.close()
                         result.fold(

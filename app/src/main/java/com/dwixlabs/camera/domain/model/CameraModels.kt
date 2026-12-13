@@ -13,9 +13,10 @@ enum class FlashMode(val label: String) {
 }
 
 enum class CameraAspectRatio(val label: String, val ratioFloat: Float) {
-    RATIO_4_3("4:3", 3f / 4f),
-    RATIO_16_9("16:9", 9f / 16f),
     RATIO_1_1("1:1", 1f),
+    RATIO_4_5("4:5", 4f / 5f),
+    RATIO_4_3("4:3", 3f / 4f),
+    RATIO_16_9("9:16", 9f / 16f), // nama enum dipertahankan agar nilai DataStore lama tetap valid
 }
 
 enum class CameraTimer(val seconds: Int, val label: String) {

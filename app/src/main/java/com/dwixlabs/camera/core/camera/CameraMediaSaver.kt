@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.camera.core.ImageProxy
 import com.dwixlabs.camera.domain.model.CameraAspectRatio
+import com.dwixlabs.camera.domain.model.CameraLook
 import com.dwixlabs.camera.domain.model.CameraFilterPreset
 import com.dwixlabs.camera.domain.model.FilterAdjustments
 import com.dwixlabs.camera.domain.model.PhotoResolutionOption
@@ -19,6 +20,8 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,6 +38,7 @@ class CameraMediaSaver @Inject constructor() {
         filter: CameraFilterPreset,
         adjustments: FilterAdjustments,
         mirrorHorizontally: Boolean,
+        look: CameraLook = CameraLook.None,
     ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
             val buffer = imageProxy.planes[0].buffer
@@ -57,8 +61,17 @@ class CameraMediaSaver @Inject constructor() {
             val scaled = scaleToMaxEdge(cropped, resolution.maxLongEdgePx)
             if (scaled !== cropped) cropped.recycle()
 
-            val processed = ImageFilterProcessor.applyToBitmap(scaled, filter, adjustments)
-            if (processed !== scaled) scaled.recycle()
+            val filtered = ImageFilterProcessor.applyToBitmap(
+                source = scaled,
+                preset = filter,
+                adjustments = adjustments,
+                extraColorMatrix = CuteLookEngine.colorMatrixOrNull(look),
+            )
+            if (filtered !== scaled) scaled.recycle()
+
+            // Efek overlay (sparkle/hearts/polaroid/...) digambar in-place bila bitmap mutable.
+            val processed = CuteLookEngine.applyEffect(filtered, look)
+            if (processed !== filtered) filtered.recycle()
 
             val uri = insertPhotoIntoMediaStore(context, processed)
             processed.recycle()
@@ -114,12 +127,23 @@ class CameraMediaSaver @Inject constructor() {
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
+    /** Center-crop ke rasio bingkai preview (1:1, 4:5, 4:3, 9:16) supaya hasil foto == yang terlihat. */
     private fun cropToAspect(bitmap: Bitmap, ratio: CameraAspectRatio): Bitmap {
-        if (ratio != CameraAspectRatio.RATIO_1_1) return bitmap
-        val side = minOf(bitmap.width, bitmap.height)
-        val x = (bitmap.width - side) / 2
-        val y = (bitmap.height - side) / 2
-        return Bitmap.createBitmap(bitmap, x, y, side, side)
+        val target = ratio.ratioFloat // lebar / tinggi
+        val current = bitmap.width.toFloat() / bitmap.height.toFloat()
+        if (abs(current - target) < 0.005f) return bitmap
+        val newW: Int
+        val newH: Int
+        if (current > target) {
+            newH = bitmap.height
+            newW = (bitmap.height * target).roundToInt().coerceIn(1, bitmap.width)
+        } else {
+            newW = bitmap.width
+            newH = (bitmap.width / target).roundToInt().coerceIn(1, bitmap.height)
+        }
+        val x = (bitmap.width - newW) / 2
+        val y = (bitmap.height - newH) / 2
+        return Bitmap.createBitmap(bitmap, x, y, newW, newH)
     }
 
     private fun scaleToMaxEdge(bitmap: Bitmap, maxEdge: Int?): Bitmap {
