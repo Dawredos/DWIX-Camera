@@ -770,12 +770,12 @@ private fun CameraPermissionPrompt(
         ) {
             Image(
                 painter = painterResource(R.drawable.dwix_logo),
-                contentDescription = "DWIX Camera",
+                contentDescription = "Camera",
                 modifier = Modifier.size(92.dp),
             )
             Text("Camera permission needed", style = MaterialTheme.typography.titleLarge, color = CuteColors.Berry)
             Text(
-                text = "DWIX Camera needs Android Camera access to open the live viewfinder. Optional IoT permissions remain disabled unless you explicitly enable them.",
+                text = "Camera needs Android Camera access to open the live viewfinder. Optional IoT permissions remain disabled unless you explicitly enable them.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = CuteColors.BerryMuted,
             )
