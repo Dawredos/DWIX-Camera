@@ -451,16 +451,14 @@ private fun CameraXViewfinderContent(
                 }
 
                 // chip indikator filter/efek aktif
-                AnimatedVisibility(
+                ActiveLookChip(
                     visible = !look.isNeutral && !drawerOpen && !ratioMenuOpen,
+                    summary = look.summary,
+                    onClick = viewModel::toggleFiltersPanel,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp),
-                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-                    exit = scaleOut() + fadeOut(),
-                ) {
-                    ActiveLookChip(summary = look.summary, onClick = viewModel::toggleFiltersPanel)
-                }
+                )
 
                 // popup rasio
                 AspectRatioMenu(
@@ -567,25 +565,37 @@ private fun CameraXViewfinderContent(
 // ------------------------------------------------------------------ overlay kecil
 
 @Composable
-private fun ActiveLookChip(summary: String, onClick: () -> Unit) {
-    GlassSurface(
-        modifier = Modifier.bouncyClick(onClick = onClick),
-        shape = CircleShape,
-        tintAlpha = 0.52f,
-        elevation = 8.dp,
+private fun ActiveLookChip(
+    visible: Boolean,
+    summary: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+        exit = scaleOut() + fadeOut(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        GlassSurface(
+            modifier = Modifier.bouncyClick(onClick = onClick),
+            shape = CircleShape,
+            tintAlpha = 0.52f,
+            elevation = 8.dp,
         ) {
-            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CuteColors.HotPink, modifier = Modifier.size(14.dp))
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.labelMedium,
-                color = CuteColors.Berry,
-                maxLines = 1,
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CuteColors.HotPink, modifier = Modifier.size(14.dp))
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CuteColors.Berry,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
