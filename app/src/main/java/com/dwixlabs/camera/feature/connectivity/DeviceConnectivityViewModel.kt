@@ -154,15 +154,6 @@ class DeviceConnectivityViewModel @Inject constructor(
         }
     }
 
-    fun syncAuthorizedGalleryNow() {
-        viewModelScope.launch {
-            companionRepository.syncAuthorizedGalleryNow(force = true).fold(
-                onSuccess = { count -> feedbackFlow.value = "Synced $count authorized media item(s)." },
-                onFailure = { feedbackFlow.value = it.message },
-            )
-        }
-    }
-
     fun excludeNotificationPackage(packageName: String) {
         val clean = packageName.trim()
         if (clean.isBlank()) return

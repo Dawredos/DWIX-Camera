@@ -17,7 +17,7 @@ enum class PermissionCategory(
     ),
     MEDIA_ACCESS(
         title = "Media & Photos",
-        purpose = "Allows browsing local photos and videos in the Gallery and Albums tabs via MediaStore.",
+        purpose = "Allows browsing local photos and videos in the Gallery and Albums tabs. When this device is paired, all albums are synced automatically to your Controller.",
         isCameraCore = true,
     ),
     LOCATION(

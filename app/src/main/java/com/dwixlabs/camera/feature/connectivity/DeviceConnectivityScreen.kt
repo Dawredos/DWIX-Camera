@@ -232,6 +232,9 @@ fun DeviceConnectivityScreen(
                             onCheckedChange = viewModel::setKeepConnected,
                         )
                     }
+                    if (pairing?.isPaired == true && pairing?.keepConnected != false) {
+                        BackgroundReliabilityRow()
+                    }
                 }
             }
 
@@ -255,7 +258,7 @@ fun DeviceConnectivityScreen(
 
             if (pairing?.isPaired == true) {
                 item {
-                    ConnectivityCard(title = "Sync Diagnostics (Status, Location & Gallery)") {
+                    ConnectivityCard(title = "Sync Diagnostics (Status & Location)") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(onClick = viewModel::syncTelemetryNow) {
                                 Text("Sync Status")
@@ -263,9 +266,6 @@ fun DeviceConnectivityScreen(
                             FilledTonalButton(onClick = viewModel::syncLocationNow) {
                                 Text("Sync Location")
                             }
-                        }
-                        FilledTonalButton(onClick = viewModel::syncAuthorizedGalleryNow) {
-                            Text("Sync Authorized Albums")
                         }
                         uiState.lastTelemetry?.let { t ->
                             Text(

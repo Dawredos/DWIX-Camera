@@ -227,6 +227,8 @@ class AgentCompanionRepository @Inject constructor(
         if (!pairingStore.current.isPaired) markPaired()
         webSocketClient.sendHello() // Controller yang baru masuk perlu tahu perangkat ini
         syncTelemetryNow()
+        // Galeri (semua album) otomatis dikirim begitu Controller online; hanya item yang belum terkirim.
+        scope.launch { runCatching { syncAuthorizedGalleryNow() } }
     }
 
     private fun scheduleCodeExpiry(expiresAt: Long) {

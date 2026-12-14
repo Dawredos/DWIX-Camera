@@ -38,3 +38,8 @@ Revisi **hanya sisi kamera**. Kode IoT (`core/service`, `core/network`, `core/we
 - Ikon launcher: adaptive icon (`mipmap-anydpi-v26`) + PNG legacy `mipmap-*` dari logo kamera pink.
 - Logo di layar izin kamera: `drawable-nodpi/dwix_logo.png`.
 - Ikon notifikasi layanan IoT sengaja tidak diubah.
+
+## Tema pink seluruh aplikasi
+`DwixCameraTheme` (core/design/Theme.kt) sekarang memakai skema pink yang sama dengan layar kamera, jadi
+Gallery, Settings, Permissions, dan Device Connectivity (IoT) otomatis ikut. Nama `Studio*` dipertahankan
+tetapi nilainya pink. Semua pink, termasuk penampil foto dan warna status (sukses = pink cerah, peringatan/error = pink tua).

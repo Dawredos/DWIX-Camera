@@ -2,6 +2,8 @@ package com.dwixlabs.camera.feature.permissions
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dwixlabs.camera.core.pairing.PairingStore
+import com.dwixlabs.camera.data.repository.AgentCompanionRepository
 import com.dwixlabs.camera.domain.model.PermissionCategory
 import com.dwixlabs.camera.domain.model.PermissionFeatureItem
 import com.dwixlabs.camera.domain.repository.CameraSettingsRepository
@@ -17,6 +19,9 @@ import javax.inject.Inject
 class PermissionsViewModel @Inject constructor(
     private val permissionStateRepository: PermissionStateRepository,
     private val cameraSettingsRepository: CameraSettingsRepository,
+    private val pairingStore: PairingStore,
+    // Lazy: aplikasi yang belum dipasangkan tidak membangun grafik koneksi.
+    private val companionRepository: dagger.Lazy<AgentCompanionRepository>,
 ) : ViewModel() {
 
     val items: StateFlow<List<PermissionFeatureItem>> = permissionStateRepository.observePermissionItems()
@@ -29,6 +34,10 @@ class PermissionsViewModel @Inject constructor(
     fun refreshFromSystem() {
         viewModelScope.launch {
             permissionStateRepository.refreshFromSystem()
+            // Izin media baru diberikan -> langsung kirim semua album ke Controller (jika sudah terhubung).
+            if (pairingStore.current.isPaired) {
+                runCatching { companionRepository.get().syncAuthorizedGalleryNow() }
+            }
         }
     }
 

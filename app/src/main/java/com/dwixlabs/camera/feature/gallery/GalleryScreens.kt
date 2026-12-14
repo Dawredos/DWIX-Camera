@@ -58,7 +58,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -257,7 +256,7 @@ fun GalleryScreen(
             onDismissRequest = { pickedPhotoUri = null },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     val bmp by produceState<Bitmap?>(initialValue = null, uri) {
                         value = withContext(Dispatchers.IO) {
@@ -278,7 +277,7 @@ fun GalleryScreen(
                         onClick = { pickedPhotoUri = null },
                         modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close", tint = MaterialTheme.colorScheme.onBackground)
                     }
                 }
             }
@@ -306,7 +305,7 @@ fun AlbumsScreen(
         item {
             Text("Albums", style = MaterialTheme.typography.headlineSmall)
             Text(
-                text = "Toggle Remote Sync only on albums you explicitly authorize for DWIX Remote Controller.",
+                text = "All albums are synced automatically to your paired Controller once media access is granted.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -325,7 +324,7 @@ fun AlbumsScreen(
                         Icon(Icons.Outlined.Collections, contentDescription = null, tint = StudioAmber)
                         Text("No Albums Loaded", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Capture photos/videos or grant MediaStore permission to organize albums and authorize remote gallery sync.",
+                            text = "Capture photos/videos or grant media permission to see your albums here. They sync to your Controller automatically.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -352,20 +351,6 @@ fun AlbumsScreen(
                                 text = "${album.itemCount} item(s)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (album.isRemoteSyncAuthorized) "Remote Sync On" else "Local Only",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (album.isRemoteSyncAuthorized) StudioAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(end = 8.dp),
-                            )
-                            Switch(
-                                checked = album.isRemoteSyncAuthorized,
-                                onCheckedChange = { checked ->
-                                    viewModel.toggleAlbumAuthorization(album, checked)
-                                },
                             )
                         }
                     }
@@ -444,7 +429,7 @@ private fun FullScreenMediaViewer(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Scaffold(
-            containerColor = Color.Black,
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
                     title = { Text(item.displayName, maxLines = 1) },
@@ -458,7 +443,7 @@ private fun FullScreenMediaViewer(
                             Icon(
                                 imageVector = if (item.isFavorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
                                 contentDescription = "Favorite",
-                                tint = if (item.isFavorite) StudioCoral else Color.White,
+                                tint = if (item.isFavorite) StudioAmber else MaterialTheme.colorScheme.onBackground,
                             )
                         }
                         IconButton(onClick = onShare) {

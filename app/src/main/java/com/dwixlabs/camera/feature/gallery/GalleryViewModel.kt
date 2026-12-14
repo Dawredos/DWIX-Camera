@@ -144,12 +144,6 @@ class GalleryViewModel @Inject constructor(
         }
     }
 
-    fun toggleAlbumAuthorization(album: MediaAlbum, authorize: Boolean) {
-        viewModelScope.launch {
-            galleryRepository.toggleAlbumSyncAuthorization(album.bucketId, album.name, authorize)
-        }
-    }
-
     fun clearMessage() {
         messageFlow.value = null
     }

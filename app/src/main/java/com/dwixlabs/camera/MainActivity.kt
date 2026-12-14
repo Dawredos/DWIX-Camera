@@ -2,6 +2,7 @@ package com.dwixlabs.camera
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
@@ -69,7 +69,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Latar pink terang -> ikon status/navigation bar gelap.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
         setContent {
             val companionSettings by cameraSettingsRepository.companionSettings.collectAsStateWithLifecycle(
                 initialValue = IotCompanionSettings(),
@@ -100,17 +104,12 @@ private fun DwixCameraShell() {
         currentDestination?.hierarchy?.any { it.route == dest.route } == true
     }
 
-    // Hanya tab Camera yang memakai tema pastel; tab lain tetap tema gelap bawaan.
-    val isCameraRoute = currentDestination?.hierarchy?.any { it.route == CameraMainDestination.CAMERA.route } == true
-
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = if (isCameraRoute) CuteColors.BlushTop else MaterialTheme.colorScheme.background,
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (isTopLevelRoute) {
-                NavigationBar(
-                    containerColor = if (isCameraRoute) CuteColors.BlushMid else NavigationBarDefaults.containerColor,
-                ) {
+                NavigationBar(containerColor = CuteColors.BlushMid) {
                     CameraMainDestination.entries.forEach { dest ->
                         val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
                         NavigationBarItem(
@@ -126,17 +125,13 @@ private fun DwixCameraShell() {
                             },
                             icon = { Icon(dest.icon, contentDescription = dest.label) },
                             label = { Text(dest.label, maxLines = 1) },
-                            colors = if (isCameraRoute) {
-                                NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color.White,
-                                    selectedTextColor = CuteColors.HotPink,
-                                    indicatorColor = CuteColors.HotPink,
-                                    unselectedIconColor = CuteColors.BerryMuted,
-                                    unselectedTextColor = CuteColors.BerryMuted,
-                                )
-                            } else {
-                                NavigationBarItemDefaults.colors()
-                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color.White,
+                                selectedTextColor = CuteColors.HotPink,
+                                indicatorColor = CuteColors.HotPink,
+                                unselectedIconColor = CuteColors.BerryMuted,
+                                unselectedTextColor = CuteColors.BerryMuted,
+                            ),
                         )
                     }
                 }
