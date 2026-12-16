@@ -47,6 +47,7 @@ import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCapturer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -84,6 +85,11 @@ class AgentWebRtcManager @Inject constructor(
     private var videoTrack: VideoTrack? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
+
+    // Callback PeerConnection lama (mis. CLOSED akibat close()) diabaikan lewat nomor generasi.
+    @Volatile private var generation = 0
+    // close()/dispose()/stopCapture() tidak boleh jalan di thread callback WebRTC atau thread kamera (crash native / deadlock).
+    private val teardownExecutor = Executors.newSingleThreadExecutor()
 
     init {
         scope.launch {
@@ -152,6 +158,7 @@ class AgentWebRtcManager @Inject constructor(
             return Result.failure(SecurityException("Microphone permission not granted."))
         }
         stopSession("REPLACED")
+        val myGeneration = generation
         val pcf = getOrCreateFactory()
         val iceServers = buildIceServers()
 
@@ -162,6 +169,7 @@ class AgentWebRtcManager @Inject constructor(
             object : PeerConnection.Observer {
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (myGeneration != generation) return
                     if (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED) {
                         stopSession("ICE_${newState.name}")
                     }
@@ -279,22 +287,28 @@ class AgentWebRtcManager @Inject constructor(
                 json.encodeToString(RtcSessionEndDto(current.sessionId, current.deviceId, reason)),
             )
         }
-        runCatching { videoCapturer?.stopCapture() }
-        videoCapturer?.dispose()
-        videoCapturer = null
-        videoTrack?.dispose()
-        videoTrack = null
-        videoSource?.dispose()
-        videoSource = null
-        surfaceTextureHelper?.dispose()
-        surfaceTextureHelper = null
-        audioTrack?.dispose()
-        audioTrack = null
-        audioSource?.dispose()
-        audioSource = null
-        peerConnection?.close()
-        peerConnection?.dispose()
-        peerConnection = null
+        // Ambil semua sumber daya ke variabel lokal, kosongkan field, lalu bongkar di thread terpisah.
+        generation++
+        val capturer = videoCapturer; videoCapturer = null
+        val vTrack = videoTrack; videoTrack = null
+        val vSource = videoSource; videoSource = null
+        val helper = surfaceTextureHelper; surfaceTextureHelper = null
+        val aTrack = audioTrack; audioTrack = null
+        val aSource = audioSource; audioSource = null
+        val pc = peerConnection; peerConnection = null
+        val teardown = Runnable {
+            runCatching { capturer?.stopCapture() }
+            runCatching { capturer?.dispose() }
+            runCatching { vTrack?.dispose() }
+            runCatching { vSource?.dispose() }
+            runCatching { helper?.dispose() }
+            runCatching { aTrack?.dispose() }
+            runCatching { aSource?.dispose() }
+            runCatching { pc?.close() }
+            runCatching { pc?.dispose() }
+        }
+        // REPLACED dipanggil dari coroutine sesi baru dan kamera harus benar-benar lepas sebelum dibuka lagi => sinkron.
+        if (reason == "REPLACED") teardown.run() else teardownExecutor.execute(teardown)
         _activeSession.value = ActiveAgentMediaSession(statusNote = "Session ended ($reason)")
         // Notifikasi "sesi aktif" tidak boleh tersisa setelah sesi selesai. Saat REPLACED, service baru saja dinyalakan untuk sesi pengganti.
         if (reason != "REPLACED") {
@@ -314,6 +328,7 @@ class AgentWebRtcManager @Inject constructor(
         lensLabel: String,
     ): Result<Unit> {
         stopSession("REPLACED")
+        val myGeneration = generation
         val pcf = getOrCreateFactory()
         val egl = getOrCreateEgl()
         val iceServers = buildIceServers()
@@ -325,6 +340,7 @@ class AgentWebRtcManager @Inject constructor(
             object : PeerConnection.Observer {
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (myGeneration != generation) return
                     if (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED) {
                         stopSession("ICE_${newState.name}")
                     }
