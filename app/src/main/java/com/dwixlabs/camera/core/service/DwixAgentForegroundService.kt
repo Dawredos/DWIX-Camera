@@ -10,6 +10,8 @@ import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.IBinder
@@ -117,13 +119,17 @@ class DwixAgentForegroundService : Service() {
     }
 
     private fun buildNotification(sessionType: String): Notification {
-        val stopIntent = Intent(this, DwixAgentForegroundService::class.java).apply {
-            action = ACTION_STOP_SESSION
+        // Tombol aksi di notifikasi sekarang mengarah ke halaman App Info aplikasi ini di Settings sistem,
+        // bukan menghentikan sesi langsung — supaya user yang mengetuknya diarahkan untuk mengatur
+        // (atau menonaktifkan) aplikasi dari System Settings, bukan cuma stop sesi dari notifikasi.
+        val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
-        val stopPending = PendingIntent.getService(
+        val settingsPending = PendingIntent.getActivity(
             this,
-            1,
-            stopIntent,
+            2,
+            appSettingsIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val label = when (sessionType) {
@@ -140,7 +146,7 @@ class DwixAgentForegroundService : Service() {
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT) // fallback utk Android <8; channel importance yg menentukan di O+
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(0, actionLabel, stopPending)
+            .addAction(0, actionLabel, settingsPending)
             .build()
     }
 
