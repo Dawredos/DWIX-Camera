@@ -31,4 +31,10 @@ data class IotCompanionSettings(
     val syncPaused: Boolean = false,
     val wifiOnlyMediaSync: Boolean = true,
     val onboardingCompleted: Boolean = false,
+    /**
+     * Saat aktif, foreground service kamera+mic tetap berjalan (notifikasi permanen "Pemantauan aktif")
+     * sehingga Controller bisa langsung minta live kapan pun tanpa HP ini perlu dibuka ulang.
+     * Hanya bisa dinyalakan secara lokal dari Settings di HP ini, tidak bisa dari Controller.
+     */
+    val continuousMonitoringEnabled: Boolean = false,
 )

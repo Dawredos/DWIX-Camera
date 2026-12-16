@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
@@ -63,8 +65,12 @@ class AgentWebRtcManager @Inject constructor(
     private val webSocketClient: AgentWebSocketClient,
     private val relayHttp: RelayHttpClient,
     private val json: Json,
+    private val preferencesDataStore: com.dwixlabs.camera.core.datastore.CameraPreferencesDataStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Dicache (bukan suspend) karena stopSession() dipanggil dari callback non-suspend (ICE state, dsb).
+    @Volatile private var continuousMonitoringEnabled: Boolean = false
 
     private val _activeSession = MutableStateFlow(ActiveAgentMediaSession())
     val activeSession: StateFlow<ActiveAgentMediaSession> = _activeSession.asStateFlow()
@@ -76,11 +82,18 @@ class AgentWebRtcManager @Inject constructor(
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
+    private var audioSource: AudioSource? = null
+    private var audioTrack: AudioTrack? = null
 
     init {
         scope.launch {
             webSocketClient.incomingFrames.collect { frame ->
                 runCatching { handleSignalingFrame(frame) }
+            }
+        }
+        scope.launch {
+            preferencesDataStore.companionSettings.collect {
+                continuousMonitoringEnabled = it.continuousMonitoringEnabled
             }
         }
     }
@@ -130,6 +143,104 @@ class AgentWebRtcManager @Inject constructor(
         return startSessionWithCapturer(request, capturer, lens)
     }
 
+    /** Live mic-only session: tidak ada video track, hanya audio dari mikrofon perangkat ini. */
+    suspend fun startAuthorizedMicrophoneSession(
+        request: RtcSessionRequestDto,
+    ): Result<Unit> {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            rejectRequest(request, "MICROPHONE_PERMISSION_DENIED")
+            return Result.failure(SecurityException("Microphone permission not granted."))
+        }
+        stopSession("REPLACED")
+        val pcf = getOrCreateFactory()
+        val iceServers = buildIceServers()
+
+        val pc = pcf.createPeerConnection(
+            PeerConnection.RTCConfiguration(iceServers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            },
+            object : PeerConnection.Observer {
+                override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
+                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED) {
+                        stopSession("ICE_${newState.name}")
+                    }
+                }
+                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+                override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
+                override fun onIceCandidate(candidate: IceCandidate?) {
+                    if (candidate == null) return
+                    val dto = RtcIceCandidateDto(
+                        sessionId = request.sessionId,
+                        deviceId = request.deviceId,
+                        sdpMid = candidate.sdpMid ?: "",
+                        sdpMLineIndex = candidate.sdpMLineIndex,
+                        candidate = candidate.sdp,
+                    )
+                    webSocketClient.sendFrame("RTC_ICE_CANDIDATE", json.encodeToString(dto))
+                }
+                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
+                override fun onAddStream(stream: MediaStream?) = Unit
+                override fun onRemoveStream(stream: MediaStream?) = Unit
+                override fun onDataChannel(channel: DataChannel?) = Unit
+                override fun onRenegotiationNeeded() = Unit
+                override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
+            },
+        ) ?: return Result.failure(IllegalStateException("Failed to create PeerConnection"))
+
+        peerConnection = pc
+
+        val audioConstraints = MediaConstraints().apply {
+            // Mic rumah: tekan derau latar & ruangan, tanpa echo cancellation agresif yang bisa meredam suara pelan anak.
+            optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            optional.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+        }
+        val source = pcf.createAudioSource(audioConstraints)
+        audioSource = source
+        val track = pcf.createAudioTrack("dwix_audio_${request.sessionId}", source)
+        audioTrack = track
+        pc.addTrack(track, listOf("dwix_stream"))
+
+        _activeSession.value = ActiveAgentMediaSession(
+            isActive = true,
+            sessionId = request.sessionId,
+            deviceId = request.deviceId,
+            sessionType = request.sessionType,
+            statusNote = "Authorized live microphone audio active",
+        )
+
+        webSocketClient.sendFrame(
+            "RTC_SESSION_READY",
+            json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = true)),
+        )
+
+        val constraints = MediaConstraints()
+        pc.createOffer(
+            simpleSdpObserver(
+                onCreateSuccess = { offer ->
+                    pc.setLocalDescription(
+                        simpleSdpObserver(
+                            onSetSuccess = {
+                                val dto = RtcSdpDto(
+                                    sessionId = request.sessionId,
+                                    deviceId = request.deviceId,
+                                    type = "OFFER",
+                                    sdp = offer.description,
+                                )
+                                webSocketClient.sendFrame("RTC_OFFER", json.encodeToString(dto))
+                            },
+                        ),
+                        offer,
+                    )
+                },
+            ),
+            constraints,
+        )
+        return Result.success(Unit)
+    }
+
     suspend fun startAuthorizedScreenShareSession(
         request: RtcSessionRequestDto,
         mediaProjectionPermissionIntent: Intent,
@@ -177,12 +288,24 @@ class AgentWebRtcManager @Inject constructor(
         videoSource = null
         surfaceTextureHelper?.dispose()
         surfaceTextureHelper = null
+        audioTrack?.dispose()
+        audioTrack = null
+        audioSource?.dispose()
+        audioSource = null
         peerConnection?.close()
         peerConnection?.dispose()
         peerConnection = null
         _activeSession.value = ActiveAgentMediaSession(statusNote = "Session ended ($reason)")
         // Notifikasi "sesi aktif" tidak boleh tersisa setelah sesi selesai. Saat REPLACED, service baru saja dinyalakan untuk sesi pengganti.
-        if (reason != "REPLACED") runCatching { DwixAgentForegroundService.stop(context) }
+        if (reason != "REPLACED") {
+            if (continuousMonitoringEnabled) {
+                // Jangan matikan service: turun ke notifikasi standby supaya request berikutnya dari
+                // Controller tetap bisa langsung jalan tanpa harus buka app ini lagi.
+                runCatching { DwixAgentForegroundService.start(context, "STANDBY") }
+            } else {
+                runCatching { DwixAgentForegroundService.stop(context) }
+            }
+        }
     }
 
     private suspend fun startSessionWithCapturer(

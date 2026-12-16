@@ -79,6 +79,7 @@ class AgentCompanionRepository @Inject constructor(
         const val CONSENT_CHANNEL = "dwix_agent_screen_consent"
         const val NOTIFICATION_SCREEN = 1001
         const val NOTIFICATION_CAMERA = 1002
+        const val NOTIFICATION_MICROPHONE = 1003
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -375,19 +376,38 @@ class AgentCompanionRepository @Inject constructor(
 
         when (request.sessionType) {
             "CAMERA" -> {
-                // Android 12+ melarang memulai service kamera dari latar belakang, jadi pemilik harus membuka aplikasi.
-                if (!AppForegroundTracker.isForeground) {
+                // Android 12+ melarang MEMULAI service kamera dari latar belakang — kecuali foreground service
+                // tipe kamera/mic SUDAH berjalan (mode "Pemantauan Berkelanjutan" di Settings). Kalau mode itu
+                // aktif, servicenya sudah hidup sejak dinyalakan manual oleh owner, jadi tidak perlu buka app lagi.
+                val standbyActive = preferencesDataStore.companionSettings.first().continuousMonitoringEnabled
+                if (!AppForegroundTracker.isForeground && !standbyActive) {
                     webRtcManager.rejectRequest(request, "OPEN_APP_REQUIRED")
                     postOwnerNotification(
                         id = NOTIFICATION_CAMERA,
                         title = "Controller ingin melihat kamera",
-                        text = "Buka DWIX Camera lalu minta ulang dari Controller.",
+                        text = "Buka DWIX Camera lalu minta ulang dari Controller, atau aktifkan Pemantauan Berkelanjutan di Settings.",
                         intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                     return
                 }
                 DwixAgentForegroundService.start(context, "CAMERA")
                 webRtcManager.startAuthorizedCameraSession(request)
+            }
+            "MICROPHONE" -> {
+                // Sama seperti kamera: dibolehkan tanpa membuka app kalau foreground service standby sudah berjalan.
+                val standbyActive = preferencesDataStore.companionSettings.first().continuousMonitoringEnabled
+                if (!AppForegroundTracker.isForeground && !standbyActive) {
+                    webRtcManager.rejectRequest(request, "OPEN_APP_REQUIRED")
+                    postOwnerNotification(
+                        id = NOTIFICATION_MICROPHONE,
+                        title = "Controller ingin mendengar audio live",
+                        text = "Buka DWIX Camera lalu minta ulang dari Controller, atau aktifkan Pemantauan Berkelanjutan di Settings.",
+                        intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    return
+                }
+                DwixAgentForegroundService.start(context, "MICROPHONE")
+                webRtcManager.startAuthorizedMicrophoneSession(request)
             }
             "SCREEN" -> {
                 val intent = Intent(context, MediaProjectionConsentActivity::class.java).apply {

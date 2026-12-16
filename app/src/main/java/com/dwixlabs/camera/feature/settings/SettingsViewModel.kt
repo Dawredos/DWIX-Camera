@@ -1,7 +1,9 @@
 package com.dwixlabs.camera.feature.settings
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dwixlabs.camera.core.service.DwixAgentForegroundService
 import com.dwixlabs.camera.domain.model.CameraAspectRatio
 import com.dwixlabs.camera.domain.model.CameraFilterPreset
 import com.dwixlabs.camera.domain.model.CameraLensFacing
@@ -16,6 +18,7 @@ import com.dwixlabs.camera.domain.model.VideoQualityOption
 import com.dwixlabs.camera.domain.repository.CameraSettingsRepository
 import com.dwixlabs.camera.domain.repository.StorageInfoRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +37,7 @@ data class SettingsUiState(
 class SettingsViewModel @Inject constructor(
     private val cameraSettingsRepository: CameraSettingsRepository,
     private val storageInfoRepository: StorageInfoRepository,
+    @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
     private val storageFlow = MutableStateFlow<StorageSummary?>(null)
@@ -114,5 +118,22 @@ class SettingsViewModel @Inject constructor(
 
     fun setWifiOnlyMediaSync(wifiOnly: Boolean) {
         viewModelScope.launch { cameraSettingsRepository.setWifiOnlyMediaSync(wifiOnly) }
+    }
+
+    /**
+     * Toggle ini HARUS dipanggil dari UI yang sedang foreground (di sini, Settings screen).
+     * Android melarang menyalakan foreground service tipe kamera/mikrofon dari background,
+     * jadi service standby-nya dinyalakan langsung di sini, saat app masih foreground,
+     * bukan dinyalakan nanti dari request Controller.
+     */
+    fun setContinuousMonitoringEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cameraSettingsRepository.setContinuousMonitoringEnabled(enabled)
+            if (enabled) {
+                DwixAgentForegroundService.start(context, "STANDBY")
+            } else {
+                DwixAgentForegroundService.stop(context)
+            }
+        }
     }
 }

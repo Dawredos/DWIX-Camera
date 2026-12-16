@@ -61,6 +61,7 @@ class CameraSettingsRepositoryImpl @Inject constructor(
     override suspend fun setSyncPaused(paused: Boolean) = dataStore.setSyncPaused(paused)
     override suspend fun setWifiOnlyMediaSync(wifiOnly: Boolean) = dataStore.setWifiOnlyMediaSync(wifiOnly)
     override suspend fun setOnboardingCompleted(completed: Boolean) = dataStore.setOnboardingCompleted(completed)
+    override suspend fun setContinuousMonitoringEnabled(enabled: Boolean) = dataStore.setContinuousMonitoringEnabled(enabled)
 }
 
 @Singleton

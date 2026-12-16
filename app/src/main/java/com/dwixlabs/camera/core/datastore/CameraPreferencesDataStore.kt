@@ -57,6 +57,7 @@ class CameraPreferencesDataStore @Inject constructor(
         val SYNC_PAUSED = booleanPreferencesKey("sync_paused")
         val WIFI_ONLY_MEDIA = booleanPreferencesKey("wifi_only_media")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val CONTINUOUS_MONITORING = booleanPreferencesKey("continuous_monitoring_enabled")
 
         val REQUESTED_PERMS = stringSetPreferencesKey("requested_perms")
         val EVER_GRANTED_PERMS = stringSetPreferencesKey("ever_granted_perms")
@@ -85,6 +86,7 @@ class CameraPreferencesDataStore @Inject constructor(
             syncPaused = prefs[Keys.SYNC_PAUSED] ?: false,
             wifiOnlyMediaSync = prefs[Keys.WIFI_ONLY_MEDIA] ?: true,
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            continuousMonitoringEnabled = prefs[Keys.CONTINUOUS_MONITORING] ?: false,
         )
     }
 
@@ -154,6 +156,11 @@ class CameraPreferencesDataStore @Inject constructor(
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.dwixCameraDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
+    }
+
+    /** Hanya dipanggil dari Settings di HP ini sendiri (foreground) — tidak ada jalur remote untuk mengubah ini dari Controller. */
+    suspend fun setContinuousMonitoringEnabled(enabled: Boolean) {
+        context.dwixCameraDataStore.edit { it[Keys.CONTINUOUS_MONITORING] = enabled }
     }
 
     suspend fun markRequested(category: PermissionCategory) {

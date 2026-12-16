@@ -310,6 +310,21 @@ fun DeviceConnectivityScreen(
             }
 
             item {
+                SettingsSectionCard(title = "Pemantauan Berkelanjutan (Baby Monitor)") {
+                    SettingsSwitchRow(
+                        title = "Mode Pemantauan Berkelanjutan",
+                        subtitle = "Kamera & mic tetap siaga di background selama Settings ini dibuka untuk menyalakannya, " +
+                            "jadi Controller bisa langsung live kapan pun tanpa HP ini perlu dibuka ulang. " +
+                            "Selama mode ini aktif, notifikasi permanen \"Pemantauan Berkelanjutan Aktif\" akan selalu " +
+                            "tampil di HP ini — tidak bisa disembunyikan, dan hanya bisa dimatikan dari HP ini sendiri " +
+                            "(Settings ini atau tombol di notifikasinya), bukan dari Controller.",
+                        checked = companion.continuousMonitoringEnabled,
+                        onCheckedChange = viewModel::setContinuousMonitoringEnabled,
+                    )
+                }
+            }
+
+            item {
                 SettingsSectionCard(title = "Synchronization & Privacy") {
                     SettingsSwitchRow(
                         title = "Pause All Synchronization",

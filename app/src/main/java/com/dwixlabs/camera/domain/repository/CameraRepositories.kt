@@ -34,6 +34,7 @@ interface CameraSettingsRepository {
     suspend fun setSyncPaused(paused: Boolean)
     suspend fun setWifiOnlyMediaSync(wifiOnly: Boolean)
     suspend fun setOnboardingCompleted(completed: Boolean)
+    suspend fun setContinuousMonitoringEnabled(enabled: Boolean)
 }
 
 interface PermissionStateRepository {
