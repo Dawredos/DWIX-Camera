@@ -1,523 +1,526 @@
-package com.dwixlabs.camera.core.webrtc
+package com.dwixlabs.camera.data.repository
 
-import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjection
 import androidx.core.content.ContextCompat
-import com.dwixlabs.camera.BuildConfig
+import kotlinx.coroutines.CancellationException
+import androidx.core.app.NotificationCompat
+import com.dwixlabs.camera.MainActivity
+import com.dwixlabs.camera.core.database.AgentCommandDao
+import com.dwixlabs.camera.core.database.AgentCommandEntity
+import com.dwixlabs.camera.core.database.MediaSyncRecordDao
+import com.dwixlabs.camera.core.datastore.CameraPreferencesDataStore
+import com.dwixlabs.camera.core.gallery.RemoteGallerySyncManager
+import com.dwixlabs.camera.core.location.LocationSyncManager
+import com.dwixlabs.camera.core.monitoring.DeviceTelemetryCollector
+import com.dwixlabs.camera.core.network.AgentSocketState
 import com.dwixlabs.camera.core.network.AgentWebSocketClient
 import com.dwixlabs.camera.core.network.RelayHttpClient
-import com.dwixlabs.camera.core.network.protocol.RtcIceCandidateDto
-import com.dwixlabs.camera.core.network.protocol.RtcQualityUpdateDto
-import com.dwixlabs.camera.core.network.protocol.RtcSdpDto
-import com.dwixlabs.camera.core.network.protocol.RtcSessionDecisionDto
-import com.dwixlabs.camera.core.network.protocol.RtcSessionEndDto
+import com.dwixlabs.camera.core.network.protocol.AgentCommandStatus
+import com.dwixlabs.camera.core.network.protocol.AgentCommandType
+import com.dwixlabs.camera.core.network.protocol.AgentPairingCodeUtils
+import com.dwixlabs.camera.core.network.protocol.CommandErrorDto
+import com.dwixlabs.camera.core.network.protocol.CommandRequestEnvelopeDto
+import com.dwixlabs.camera.core.network.protocol.CommandResultDto
+import com.dwixlabs.camera.core.network.protocol.CommandStatusEnvelopeDto
+import com.dwixlabs.camera.core.network.protocol.DeviceStatusSyncDto
+import com.dwixlabs.camera.core.network.protocol.LocationUpdateDto
+import com.dwixlabs.camera.core.network.protocol.PeerPresenceDto
+import com.dwixlabs.camera.core.network.protocol.ProtocolConstants
+import com.dwixlabs.camera.core.network.protocol.RelayProtocol
 import com.dwixlabs.camera.core.network.protocol.RtcSessionRequestDto
+import com.dwixlabs.camera.core.notifications.DwixNotificationListenerService
+import com.dwixlabs.camera.core.pairing.PairingState
+import com.dwixlabs.camera.core.pairing.PairingStore
+import com.dwixlabs.camera.core.service.AppForegroundTracker
 import com.dwixlabs.camera.core.service.DwixAgentForegroundService
+import com.dwixlabs.camera.core.service.LinkServiceController
+import com.dwixlabs.camera.core.webrtc.AgentWebRtcManager
+import com.dwixlabs.camera.feature.remotesession.MediaProjectionConsentActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import org.webrtc.AudioSource
-import org.webrtc.AudioTrack
-import org.webrtc.Camera2Enumerator
-import org.webrtc.CameraVideoCapturer
-import org.webrtc.DataChannel
-import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
-import org.webrtc.EglBase
-import org.webrtc.IceCandidate
-import org.webrtc.MediaConstraints
-import org.webrtc.MediaStream
-import org.webrtc.PeerConnection
-import org.webrtc.PeerConnectionFactory
-import org.webrtc.RtpReceiver
-import org.webrtc.ScreenCapturerAndroid
-import org.webrtc.SdpObserver
-import org.webrtc.SessionDescription
-import org.webrtc.SurfaceTextureHelper
-import org.webrtc.VideoCapturer
-import org.webrtc.VideoSource
-import org.webrtc.VideoTrack
-import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
-data class ActiveAgentMediaSession(
-    val isActive: Boolean = false,
-    val sessionId: String? = null,
-    val deviceId: String? = null,
-    val sessionType: String? = null, // CAMERA | SCREEN
-    val cameraLens: String = "REAR",
-    val statusNote: String = "No active remote media session",
-)
-
+/**
+ * Pusat logika Agent. Pairing tanpa akun:
+ *  1. Agent membuat kode 8 karakter dan menitipkan rahasia ruangnya ke relay selama 5 menit.
+ *  2. Controller menebus kode itu (sekali pakai) lalu masuk ke ruang yang sama.
+ *  3. Setelah itu kedua sisi tersambung otomatis lewat rahasia tersebut; tidak ada login ulang.
+ */
 @Singleton
-class AgentWebRtcManager @Inject constructor(
+class AgentCompanionRepository @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val webSocketClient: AgentWebSocketClient,
+    private val pairingStore: PairingStore,
     private val relayHttp: RelayHttpClient,
+    private val webSocketClient: AgentWebSocketClient,
+    private val webRtcManager: AgentWebRtcManager,
+    private val telemetryCollector: DeviceTelemetryCollector,
+    private val locationSyncManager: LocationSyncManager,
+    private val remoteGallerySyncManager: RemoteGallerySyncManager,
+    private val preferencesDataStore: CameraPreferencesDataStore,
+    private val commandDao: AgentCommandDao,
+    private val mediaSyncRecordDao: MediaSyncRecordDao,
     private val json: Json,
-    private val preferencesDataStore: com.dwixlabs.camera.core.datastore.CameraPreferencesDataStore,
 ) {
+    private companion object {
+        const val CONSENT_CHANNEL = "dwix_agent_screen_consent"
+        const val NOTIFICATION_SCREEN = 1001
+        const val NOTIFICATION_CAMERA = 1002
+        const val NOTIFICATION_MICROPHONE = 1003
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var codeExpiryJob: Job? = null
 
-    // Dicache (bukan suspend) karena stopSession() dipanggil dari callback non-suspend (ICE state, dsb).
-    @Volatile private var continuousMonitoringEnabled: Boolean = false
+    private val _lastTelemetry = MutableStateFlow<DeviceStatusSyncDto?>(null)
+    val lastTelemetry: StateFlow<DeviceStatusSyncDto?> = _lastTelemetry.asStateFlow()
 
-    private val _activeSession = MutableStateFlow(ActiveAgentMediaSession())
-    val activeSession: StateFlow<ActiveAgentMediaSession> = _activeSession.asStateFlow()
+    private val _lastLocation = MutableStateFlow<LocationUpdateDto?>(null)
+    val lastLocation: StateFlow<LocationUpdateDto?> = _lastLocation.asStateFlow()
 
-    private var eglBase: EglBase? = null
-    private var factory: PeerConnectionFactory? = null
-    private var peerConnection: PeerConnection? = null
-    private var videoCapturer: VideoCapturer? = null
-    private var surfaceTextureHelper: SurfaceTextureHelper? = null
-    private var videoSource: VideoSource? = null
-    private var videoTrack: VideoTrack? = null
-    private var audioSource: AudioSource? = null
-    private var audioTrack: AudioTrack? = null
+    private val _controllerOnline = MutableStateFlow(false)
+    val controllerOnline: StateFlow<Boolean> = _controllerOnline.asStateFlow()
 
-    // Callback PeerConnection lama (mis. CLOSED akibat close()) diabaikan lewat nomor generasi.
-    @Volatile private var generation = 0
-    // close()/dispose()/stopCapture() tidak boleh jalan di thread callback WebRTC atau thread kamera (crash native / deadlock).
-    private val teardownExecutor = Executors.newSingleThreadExecutor()
+    val pairingState: StateFlow<PairingState> = pairingStore.state
+    val socketState: StateFlow<AgentSocketState> = webSocketClient.state
 
     init {
         scope.launch {
-            webSocketClient.incomingFrames.collect { frame ->
-                runCatching { handleSignalingFrame(frame) }
+            webSocketClient.state.collect { state ->
+                if (state != AgentSocketState.CONNECTED) _controllerOnline.value = false
             }
         }
         scope.launch {
-            preferencesDataStore.companionSettings.collect {
-                continuousMonitoringEnabled = it.continuousMonitoringEnabled
-            }
-        }
-    }
-
-    private fun handleSignalingFrame(frame: com.dwixlabs.camera.core.network.protocol.WebSocketFrameDto) {
-        when (frame.eventType) {
-            "RTC_ANSWER" -> {
-                val sdp = runCatching { json.decodeFromString<RtcSdpDto>(frame.payloadJson) }.getOrNull() ?: return
-                if (sdp.sessionId == _activeSession.value.sessionId) {
-                    peerConnection?.setRemoteDescription(simpleSdpObserver(), SessionDescription(SessionDescription.Type.ANSWER, sdp.sdp))
-                }
-            }
-            "RTC_ICE_CANDIDATE" -> {
-                val ice = runCatching { json.decodeFromString<RtcIceCandidateDto>(frame.payloadJson) }.getOrNull() ?: return
-                if (ice.sessionId == _activeSession.value.sessionId) {
-                    peerConnection?.addIceCandidate(IceCandidate(ice.sdpMid, ice.sdpMLineIndex, ice.candidate))
-                }
-            }
-            "RTC_QUALITY_UPDATE" -> {
-                val q = runCatching { json.decodeFromString<RtcQualityUpdateDto>(frame.payloadJson) }.getOrNull() ?: return
-                if (q.sessionId == _activeSession.value.sessionId) {
-                    applyBitrateLimit(q.maxBitrateKbps)
-                }
-            }
-            "RTC_SESSION_END" -> {
-                val end = runCatching { json.decodeFromString<RtcSessionEndDto>(frame.payloadJson) }.getOrNull() ?: return
-                if (end.sessionId == _activeSession.value.sessionId) {
-                    stopSession(end.reason)
-                }
-            }
-        }
-    }
-
-    suspend fun startAuthorizedCameraSession(
-        request: RtcSessionRequestDto,
-    ): Result<Unit> {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            rejectRequest(request, "CAMERA_PERMISSION_DENIED")
-            return Result.failure(SecurityException("Camera permission not granted."))
-        }
-        val lens = request.cameraLens ?: "REAR"
-        val capturer = createCameraCapturer(preferFront = lens == "FRONT")
-            ?: run {
-                rejectRequest(request, "NO_CAMERA_AVAILABLE")
-                return Result.failure(IllegalStateException("Requested camera lens unavailable."))
-            }
-        return startSessionWithCapturer(request, capturer, lens)
-    }
-
-    /** Live mic-only session: tidak ada video track, hanya audio dari mikrofon perangkat ini. */
-    suspend fun startAuthorizedMicrophoneSession(
-        request: RtcSessionRequestDto,
-    ): Result<Unit> {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            rejectRequest(request, "MICROPHONE_PERMISSION_DENIED")
-            return Result.failure(SecurityException("Microphone permission not granted."))
-        }
-        stopSession("REPLACED")
-        val myGeneration = generation
-        val pcf = getOrCreateFactory()
-        val iceServers = buildIceServers()
-
-        val pc = pcf.createPeerConnection(
-            PeerConnection.RTCConfiguration(iceServers).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            },
-            object : PeerConnection.Observer {
-                override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
-                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                    if (myGeneration != generation) return
-                    if (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED) {
-                        stopSession("ICE_${newState.name}")
+            webSocketClient.incomingFrames.collect { frame ->
+                when (frame.eventType) {
+                    "COMMAND_DISPATCH" -> {
+                        val env = runCatching {
+                            json.decodeFromString<CommandRequestEnvelopeDto>(frame.payloadJson)
+                        }.getOrNull() ?: return@collect
+                        handleIncomingCommand(env)
                     }
+                    "RTC_SESSION_REQUEST" -> {
+                        val req = runCatching {
+                            json.decodeFromString<RtcSessionRequestDto>(frame.payloadJson)
+                        }.getOrNull() ?: return@collect
+                        handleIncomingRtcRequestSafely(req)
+                    }
+                    "PEER_PRESENCE" -> {
+                        val presence = runCatching {
+                            json.decodeFromString<PeerPresenceDto>(frame.payloadJson)
+                        }.getOrNull() ?: return@collect
+                        if (presence.role == "controller") onControllerPresence(presence.online)
+                    }
+                    "PAIR_CLAIMED" -> markPaired()
+                    "UNPAIR" -> unpair(notifyPeer = false)
                 }
-                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-                override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
-                override fun onIceCandidate(candidate: IceCandidate?) {
-                    if (candidate == null) return
-                    val dto = RtcIceCandidateDto(
-                        sessionId = request.sessionId,
-                        deviceId = request.deviceId,
-                        sdpMid = candidate.sdpMid ?: "",
-                        sdpMLineIndex = candidate.sdpMLineIndex,
-                        candidate = candidate.sdp,
-                    )
-                    webSocketClient.sendFrame("RTC_ICE_CANDIDATE", json.encodeToString(dto))
-                }
-                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
-                override fun onAddStream(stream: MediaStream?) = Unit
-                override fun onRemoveStream(stream: MediaStream?) = Unit
-                override fun onDataChannel(channel: DataChannel?) = Unit
-                override fun onRenegotiationNeeded() = Unit
-                override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
-            },
-        ) ?: return Result.failure(IllegalStateException("Failed to create PeerConnection"))
-
-        peerConnection = pc
-
-        val audioConstraints = MediaConstraints().apply {
-            // Mic rumah: tekan derau latar & ruangan, tanpa echo cancellation agresif yang bisa meredam suara pelan anak.
-            optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-            optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            optional.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+            }
         }
-        val source = pcf.createAudioSource(audioConstraints)
-        audioSource = source
-        val track = pcf.createAudioTrack("dwix_audio_${request.sessionId}", source)
-        audioTrack = track
-        pc.addTrack(track, listOf("dwix_stream"))
+    }
 
-        _activeSession.value = ActiveAgentMediaSession(
-            isActive = true,
-            sessionId = request.sessionId,
-            deviceId = request.deviceId,
-            sessionType = request.sessionType,
-            statusNote = "Authorized live microphone audio active",
-        )
+    // ---------------------------------------------------------------- pairing
 
-        webSocketClient.sendFrame(
-            "RTC_SESSION_READY",
-            json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = true)),
-        )
+    /** Menyambungkan WebSocket bila perangkat sudah dipasangkan (atau sedang menunggu kode ditebus). Aman dipanggil berulang. */
+    suspend fun ensureConnected() {
+        val state = pairingStore.current
+        if (!state.isRelayConfigured) return
+        if (!state.isPaired && !state.hasActiveCode()) return
+        webSocketClient.setOperatingMode(preferencesDataStore.companionSettings.first().operatingMode)
+        webSocketClient.connect()
+    }
 
-        val constraints = MediaConstraints()
-        pc.createOffer(
-            simpleSdpObserver(
-                onCreateSuccess = { offer ->
-                    pc.setLocalDescription(
-                        simpleSdpObserver(
-                            onSetSuccess = {
-                                val dto = RtcSdpDto(
-                                    sessionId = request.sessionId,
-                                    deviceId = request.deviceId,
-                                    type = "OFFER",
-                                    sdp = offer.description,
-                                )
-                                webSocketClient.sendFrame("RTC_OFFER", json.encodeToString(dto))
-                            },
-                        ),
-                        offer,
-                    )
-                },
-            ),
-            constraints,
-        )
+    /** Membuat kode pairing 5 menit. Boleh dipanggil lagi saat sudah terpasang untuk menambah Controller lain. */
+    suspend fun startPairing(): Result<PairingState> {
+        val current = pairingStore.current
+        if (current.isBuiltIn) {
+            return Result.failure(IllegalStateException("Pairing bawaan aktif: tidak perlu kode."))
+        }
+        if (!current.isRelayConfigured) {
+            return Result.failure(IllegalStateException("Isi alamat relay terlebih dahulu (bagian Advanced)."))
+        }
+        val code = AgentPairingCodeUtils.generateFormattedCode()
+        relayHttp.offerPairing(RelayProtocol.codeHash(code), current.secret, current.deviceName)
+            .onFailure { return Result.failure(it) }
+
+        mediaSyncRecordDao.clearAll() // Controller baru harus menerima thumbnail dari awal
+        val expiresAt = System.currentTimeMillis() + ProtocolConstants.PAIRING_TTL_MILLIS
+        val updated = pairingStore.update { it.copy(activeCode = code, codeExpiresAt = expiresAt) }
+        webSocketClient.setOperatingMode(preferencesDataStore.companionSettings.first().operatingMode)
+        webSocketClient.connect()
+        scheduleCodeExpiry(expiresAt)
+        return Result.success(updated)
+    }
+
+    fun cancelPairing() {
+        codeExpiryJob?.cancel()
+        val updated = pairingStore.update { it.copy(activeCode = null, codeExpiresAt = 0L) }
+        if (!updated.isPaired) webSocketClient.disconnect()
+    }
+
+    /** Tautan alternatif untuk Controller. Berisi rahasia permanen, jadi hanya bagikan ke Controller milik sendiri. */
+    fun pairingLink(): String {
+        val state = pairingStore.current
+        return RelayProtocol.pairingLink(state.relayUrl, state.secret, state.deviceName)
+    }
+
+    /** Memutus pairing: rahasia lama dibuang sehingga Controller lama tidak bisa masuk lagi. */
+    suspend fun unpair(notifyPeer: Boolean = true) {
+        if (pairingStore.current.isBuiltIn) return // pairing bawaan tidak bisa diputus dari aplikasi
+        codeExpiryJob?.cancel()
+        webRtcManager.stopSession("UNPAIRED")
+        if (notifyPeer) webSocketClient.sendFrame("UNPAIR", "{}")
+        webSocketClient.disconnect()
+        pairingStore.resetPairing()
+        mediaSyncRecordDao.clearAll()
+        _controllerOnline.value = false
+        LinkServiceController.sync(context, pairingStore.current)
+    }
+
+    fun setRelayUrl(raw: String): Result<Unit> {
+        val url = raw.trim().trimEnd('/')
+        if (!RelayProtocol.isRelayUrlValid(url)) {
+            return Result.failure(IllegalArgumentException("Alamat relay harus diawali https:// (contoh: https://dwix-relay.nama.workers.dev)."))
+        }
+        val wasConnected = webSocketClient.state.value != AgentSocketState.DISCONNECTED &&
+            webSocketClient.state.value != AgentSocketState.UNCONFIGURED
+        webSocketClient.disconnect()
+        pairingStore.update { it.copy(relayUrl = RelayProtocol.httpBase(url)) }
+        if (wasConnected) scope.launch { ensureConnected() }
         return Result.success(Unit)
     }
 
-    suspend fun startAuthorizedScreenShareSession(
-        request: RtcSessionRequestDto,
-        mediaProjectionPermissionIntent: Intent,
-    ): Result<Unit> {
-        val capturer = ScreenCapturerAndroid(
-            mediaProjectionPermissionIntent,
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    stopSession("SYSTEM_PROJECTION_STOPPED")
-                }
-            },
-        )
-        return startSessionWithCapturer(request, capturer, "SCREEN")
+    fun renameDevice(raw: String) {
+        val name = raw.trim()
+        if (name.isBlank()) return
+        pairingStore.update { it.copy(deviceName = name.take(40)) }
+        webSocketClient.sendHello()
     }
 
-    fun switchCameraLens() {
-        val camCapturer = videoCapturer as? CameraVideoCapturer ?: return
-        camCapturer.switchCamera(
-            object : CameraVideoCapturer.CameraSwitchHandler {
-                override fun onCameraSwitchDone(isFrontCamera: Boolean) {
-                    _activeSession.value = _activeSession.value.copy(
-                        cameraLens = if (isFrontCamera) "FRONT" else "REAR",
-                    )
-                }
-
-                override fun onCameraSwitchError(errorDescription: String?) = Unit
-            },
-        )
+    fun setKeepConnected(enabled: Boolean) {
+        val updated = pairingStore.update { it.copy(keepConnected = enabled) }
+        LinkServiceController.sync(context, updated)
     }
 
-    fun stopSession(reason: String = "USER_STOPPED") {
-        val current = _activeSession.value
-        if (current.isActive && current.sessionId != null && current.deviceId != null) {
-            webSocketClient.sendFrame(
-                "RTC_SESSION_END",
-                json.encodeToString(RtcSessionEndDto(current.sessionId, current.deviceId, reason)),
+    private fun markPaired() {
+        codeExpiryJob?.cancel()
+        val updated = pairingStore.update {
+            it.copy(isPaired = true, activeCode = null, codeExpiresAt = 0L)
+        }
+        LinkServiceController.sync(context, updated)
+    }
+
+    private suspend fun onControllerPresence(online: Boolean) {
+        _controllerOnline.value = online
+        if (!online) return
+        if (!pairingStore.current.isPaired) markPaired()
+        webSocketClient.sendHello() // Controller yang baru masuk perlu tahu perangkat ini
+        syncTelemetryNow()
+        // Galeri (semua album) otomatis dikirim begitu Controller online; hanya item yang belum terkirim.
+        scope.launch { runCatching { syncAuthorizedGalleryNow() } }
+    }
+
+    private fun scheduleCodeExpiry(expiresAt: Long) {
+        codeExpiryJob?.cancel()
+        codeExpiryJob = scope.launch {
+            delay((expiresAt - System.currentTimeMillis()).coerceAtLeast(0L))
+            val updated = pairingStore.update {
+                if (it.codeExpiresAt == expiresAt) it.copy(activeCode = null, codeExpiresAt = 0L) else it
+            }
+            if (!updated.isPaired && updated.activeCode == null) webSocketClient.disconnect()
+        }
+    }
+
+    // ------------------------------------------------------------------- sync
+
+    suspend fun syncTelemetryNow(): Result<DeviceStatusSyncDto> {
+        val state = pairingStore.current
+        if (!state.isPaired) return Result.failure(IllegalStateException("Not paired with a Controller."))
+        val companion = preferencesDataStore.companionSettings.first()
+        if (companion.syncPaused) {
+            return Result.failure(IllegalStateException("Synchronization is paused."))
+        }
+        val dto = telemetryCollector.collect(
+            deviceId = state.deviceId,
+            monitoringMode = companion.operatingMode,
+            online = webSocketClient.state.value == AgentSocketState.CONNECTED,
+            agentServiceStatus = "ACTIVE",
+        )
+        _lastTelemetry.value = dto
+        webSocketClient.sendFrame("DEVICE_STATUS_UPDATE", json.encodeToString(dto))
+        return Result.success(dto)
+    }
+
+    suspend fun syncLocationNow(): Result<LocationUpdateDto> {
+        val state = pairingStore.current
+        if (!state.isPaired) return Result.failure(IllegalStateException("Not paired with a Controller."))
+        val companion = preferencesDataStore.companionSettings.first()
+        if (companion.syncPaused) {
+            return Result.failure(IllegalStateException("Synchronization is paused."))
+        }
+        val fix = locationSyncManager.fetchSingleLocationFix(state.deviceId).getOrElse {
+            return Result.failure(it)
+        }
+        _lastLocation.value = fix
+        webSocketClient.sendFrame("LOCATION_UPDATE", json.encodeToString(fix))
+        return Result.success(fix)
+    }
+
+    /** Thumbnail hanya dikirim bila Controller sedang online; kalau tidak, frame akan hilang percuma. */
+    suspend fun syncAuthorizedGalleryNow(force: Boolean = false): Result<Int> {
+        val state = pairingStore.current
+        if (!state.isPaired) return Result.failure(IllegalStateException("Not paired with a Controller."))
+        if (!_controllerOnline.value) return Result.failure(IllegalStateException("Controller is offline."))
+        return remoteGallerySyncManager.syncAuthorizedAlbums(state.deviceId, force)
+    }
+
+    // --------------------------------------------------------------- commands
+
+    suspend fun handleIncomingCommand(envelope: CommandRequestEnvelopeDto) {
+        val now = System.currentTimeMillis()
+        commandDao.expireStale(now)
+
+        val state = pairingStore.current
+        // Hanya pemegang rahasia ruang yang bisa mengirim frame, jadi cukup pastikan perintah ini untuk perangkat ini.
+        if (!state.isPaired || (envelope.targetDeviceId.isNotBlank() && envelope.targetDeviceId != state.deviceId)) {
+            reportCommandStatus(
+                envelope = envelope,
+                status = AgentCommandStatus.FAILED,
+                error = CommandErrorDto("UNAUTHORIZED", "Device is not paired or the command targets another device.", false),
             )
+            return
         }
-        // Ambil semua sumber daya ke variabel lokal, kosongkan field, lalu bongkar di thread terpisah.
-        generation++
-        val capturer = videoCapturer; videoCapturer = null
-        val vTrack = videoTrack; videoTrack = null
-        val vSource = videoSource; videoSource = null
-        val helper = surfaceTextureHelper; surfaceTextureHelper = null
-        val aTrack = audioTrack; audioTrack = null
-        val aSource = audioSource; audioSource = null
-        val pc = peerConnection; peerConnection = null
-        val teardown = Runnable {
-            runCatching { capturer?.stopCapture() }
-            runCatching { capturer?.dispose() }
-            runCatching { vTrack?.dispose() }
-            runCatching { vSource?.dispose() }
-            runCatching { helper?.dispose() }
-            runCatching { aTrack?.dispose() }
-            runCatching { aSource?.dispose() }
-            runCatching { pc?.close() }
-            runCatching { pc?.dispose() }
+
+        if (now >= envelope.expiresAt) {
+            reportCommandStatus(envelope, AgentCommandStatus.EXPIRED)
+            return
         }
-        // REPLACED dipanggil dari coroutine sesi baru dan kamera harus benar-benar lepas sebelum dibuka lagi => sinkron.
-        if (reason == "REPLACED") teardown.run() else teardownExecutor.execute(teardown)
-        _activeSession.value = ActiveAgentMediaSession(statusNote = "Session ended ($reason)")
-        // Notifikasi "sesi aktif" tidak boleh tersisa setelah sesi selesai. Saat REPLACED, service baru saja dinyalakan untuk sesi pengganti.
-        if (reason != "REPLACED") {
-            if (continuousMonitoringEnabled) {
-                // Jangan matikan service: turun ke notifikasi standby supaya request berikutnya dari
-                // Controller tetap bisa langsung jalan tanpa harus buka app ini lagi.
-                runCatching { DwixAgentForegroundService.start(context, "STANDBY") }
-            } else {
-                runCatching { DwixAgentForegroundService.stop(context) }
+
+        reportCommandStatus(envelope, AgentCommandStatus.ACCEPTED)
+        reportCommandStatus(envelope, AgentCommandStatus.EXECUTING)
+
+        val type = runCatching { AgentCommandType.valueOf(envelope.commandType) }.getOrNull()
+        when (type) {
+            AgentCommandType.SYNC_STATUS -> {
+                syncTelemetryNow().fold(
+                    onSuccess = { reportCommandStatus(envelope, AgentCommandStatus.COMPLETED, CommandResultDto("Telemetry synced")) },
+                    onFailure = { reportCommandStatus(envelope, AgentCommandStatus.FAILED, error = CommandErrorDto("SYNC_FAILED", it.message ?: "Failed")) },
+                )
             }
-        }
-    }
-
-    private suspend fun startSessionWithCapturer(
-        request: RtcSessionRequestDto,
-        capturer: VideoCapturer,
-        lensLabel: String,
-    ): Result<Unit> {
-        stopSession("REPLACED")
-        val myGeneration = generation
-        val pcf = getOrCreateFactory()
-        val egl = getOrCreateEgl()
-        val iceServers = buildIceServers()
-
-        val pc = pcf.createPeerConnection(
-            PeerConnection.RTCConfiguration(iceServers).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            },
-            object : PeerConnection.Observer {
-                override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
-                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                    if (myGeneration != generation) return
-                    if (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED) {
-                        stopSession("ICE_${newState.name}")
-                    }
-                }
-                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-                override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
-                override fun onIceCandidate(candidate: IceCandidate?) {
-                    if (candidate == null) return
-                    val dto = RtcIceCandidateDto(
-                        sessionId = request.sessionId,
-                        deviceId = request.deviceId,
-                        sdpMid = candidate.sdpMid ?: "",
-                        sdpMLineIndex = candidate.sdpMLineIndex,
-                        candidate = candidate.sdp,
-                    )
-                    webSocketClient.sendFrame("RTC_ICE_CANDIDATE", json.encodeToString(dto))
-                }
-                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
-                override fun onAddStream(stream: MediaStream?) = Unit
-                override fun onRemoveStream(stream: MediaStream?) = Unit
-                override fun onDataChannel(channel: DataChannel?) = Unit
-                override fun onRenegotiationNeeded() = Unit
-                override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
-            },
-        ) ?: return Result.failure(IllegalStateException("Failed to create PeerConnection"))
-
-        peerConnection = pc
-        videoCapturer = capturer
-        val helper = SurfaceTextureHelper.create("DwixAgentCaptureThread", egl.eglBaseContext)
-        surfaceTextureHelper = helper
-        val source = pcf.createVideoSource(capturer.isScreencast)
-        videoSource = source
-        capturer.initialize(helper, context, source.capturerObserver)
-        capturer.startCapture(1280, 720, 24)
-
-        val track = pcf.createVideoTrack("dwix_video_${request.sessionId}", source)
-        videoTrack = track
-        pc.addTrack(track, listOf("dwix_stream"))
-
-        _activeSession.value = ActiveAgentMediaSession(
-            isActive = true,
-            sessionId = request.sessionId,
-            deviceId = request.deviceId,
-            sessionType = request.sessionType,
-            cameraLens = lensLabel,
-            statusNote = "Authorized ${request.sessionType} WebRTC stream active",
-        )
-
-        webSocketClient.sendFrame(
-            "RTC_SESSION_READY",
-            json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = true)),
-        )
-
-        val constraints = MediaConstraints()
-        pc.createOffer(
-            simpleSdpObserver(
-                onCreateSuccess = { offer ->
-                    pc.setLocalDescription(
-                        simpleSdpObserver(
-                            onSetSuccess = {
-                                val dto = RtcSdpDto(
-                                    sessionId = request.sessionId,
-                                    deviceId = request.deviceId,
-                                    type = "OFFER",
-                                    sdp = offer.description,
-                                )
-                                webSocketClient.sendFrame("RTC_OFFER", json.encodeToString(dto))
-                            },
-                        ),
-                        offer,
-                    )
-                },
-            ),
-            constraints,
-        )
-        return Result.success(Unit)
-    }
-
-    fun rejectRequest(request: RtcSessionRequestDto, reason: String) {
-        webSocketClient.sendFrame(
-            "RTC_SESSION_REJECTED",
-            json.encodeToString(RtcSessionDecisionDto(request.sessionId, request.deviceId, accepted = false, reason = reason)),
-        )
-    }
-
-    private fun applyBitrateLimit(maxBitrateKbps: Int) {
-        val pc = peerConnection ?: return
-        val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
-        val params = sender.parameters
-        params.encodings.forEach { encoding ->
-            encoding.maxBitrateBps = maxBitrateKbps * 1000
-        }
-        sender.parameters = params
-    }
-
-    private suspend fun buildIceServers(): List<PeerConnection.IceServer> {
-        val remote = relayHttp.fetchIceServers()
-        if (remote.isNotEmpty()) {
-            return remote.map { dto ->
-                PeerConnection.IceServer.builder(dto.urls).apply {
-                    if (!dto.username.isNullOrBlank()) setUsername(dto.username)
-                    if (!dto.credential.isNullOrBlank()) setPassword(dto.credential)
-                }.createIceServer()
+            AgentCommandType.REQUEST_LOCATION -> {
+                syncLocationNow().fold(
+                    onSuccess = { loc ->
+                        reportCommandStatus(
+                            envelope,
+                            AgentCommandStatus.COMPLETED,
+                            CommandResultDto("Location fix acquired", loc.locationId),
+                        )
+                    },
+                    onFailure = { err ->
+                        reportCommandStatus(
+                            envelope,
+                            AgentCommandStatus.FAILED,
+                            error = CommandErrorDto("LOCATION_UNAVAILABLE", err.message ?: "Location failed"),
+                        )
+                    },
+                )
             }
-        }
-        return buildList {
-            add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
-            add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
-            if (BuildConfig.TURN_URL.isNotBlank()) {
-                add(
-                    PeerConnection.IceServer.builder(normalizeIceUrl(BuildConfig.TURN_URL)).apply {
-                        if (BuildConfig.TURN_USERNAME.isNotBlank()) setUsername(BuildConfig.TURN_USERNAME)
-                        if (BuildConfig.TURN_CREDENTIAL.isNotBlank()) setPassword(BuildConfig.TURN_CREDENTIAL)
-                    }.createIceServer(),
+            AgentCommandType.SYNC_NOTIFICATIONS -> {
+                val listener = DwixNotificationListenerService.instance
+                if (listener == null) {
+                    reportCommandStatus(
+                        envelope,
+                        AgentCommandStatus.FAILED,
+                        error = CommandErrorDto("NOTIFICATION_ACCESS_DISABLED", "Notification access is not enabled on this device.", false),
+                    )
+                } else {
+                    val sent = runCatching { listener.syncActiveNotifications() }.getOrDefault(0)
+                    reportCommandStatus(envelope, AgentCommandStatus.COMPLETED, CommandResultDto("$sent notifications synced"))
+                }
+            }
+            AgentCommandType.SYNC_GALLERY -> {
+                syncAuthorizedGalleryNow(force = true).fold(
+                    onSuccess = { count -> reportCommandStatus(envelope, AgentCommandStatus.COMPLETED, CommandResultDto("$count media synced")) },
+                    onFailure = { err -> reportCommandStatus(envelope, AgentCommandStatus.FAILED, error = CommandErrorDto("GALLERY_SYNC_FAILED", err.message ?: "Failed")) },
+                )
+            }
+            AgentCommandType.REVOKE_DEVICE -> {
+                reportCommandStatus(envelope, AgentCommandStatus.COMPLETED, CommandResultDto("Device authorization revoked"))
+                unpair(notifyPeer = false)
+            }
+            else -> {
+                reportCommandStatus(
+                    envelope,
+                    AgentCommandStatus.FAILED,
+                    error = CommandErrorDto("REQUIRES_FOREGROUND_CONSENT", "Command ${envelope.commandType} requires interactive owner session."),
                 )
             }
         }
     }
 
-    /** WebRTC menolak URL tanpa skema ("host:3478"); anggap TURN bila skema tidak ditulis. */
-    private fun normalizeIceUrl(raw: String): String {
-        val url = raw.trim()
-        return if (url.startsWith("turn:") || url.startsWith("turns:") || url.startsWith("stun:")) url else "turn:$url"
+    /**
+     * Error apa pun saat memulai sesi kamera/mic TIDAK boleh menjatuhkan aplikasi (force close).
+     * Tanpa try/catch ini, exception di dalam collect{} naik ke thread handler dan aplikasi mati.
+     */
+    private suspend fun handleIncomingRtcRequestSafely(request: RtcSessionRequestDto) {
+        try {
+            handleIncomingRtcRequest(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            runCatching { webRtcManager.rejectRequest(request, "AGENT_ERROR_${e.javaClass.simpleName}") }
+            runCatching { webRtcManager.stopSession("START_FAILED") }
+        }
     }
 
-    private fun createCameraCapturer(preferFront: Boolean): CameraVideoCapturer? {
-        val enumerator = Camera2Enumerator(context)
-        val deviceNames = enumerator.deviceNames
-        val chosen = deviceNames.firstOrNull {
-            if (preferFront) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it)
-        } ?: deviceNames.firstOrNull() ?: return null
-        return enumerator.createCapturer(
-            chosen,
-            object : CameraVideoCapturer.CameraEventsHandler {
-                override fun onCameraError(errorDescription: String?) {
-                    stopSession("CAMERA_ERROR")
-                }
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-                override fun onCameraDisconnected() {
-                    stopSession("CAMERA_DISCONNECTED")
-                }
+    private suspend fun handleIncomingRtcRequest(request: RtcSessionRequestDto) {
+        val state = pairingStore.current
+        if (!state.isPaired || (request.deviceId.isNotBlank() && request.deviceId != state.deviceId)) return
 
-                override fun onCameraFreezed(errorDescription: String?) {
-                    stopSession("CAMERA_FROZEN")
+        when (request.sessionType) {
+            "CAMERA" -> {
+                // Android 12+ melarang MEMULAI service kamera dari latar belakang — kecuali foreground service
+                // tipe kamera/mic SUDAH berjalan (mode "Pemantauan Berkelanjutan" di Settings). Kalau mode itu
+                // aktif, servicenya sudah hidup sejak dinyalakan manual oleh owner, jadi tidak perlu buka app lagi.
+                val standbyActive = preferencesDataStore.companionSettings.first().continuousMonitoringEnabled
+                if (!AppForegroundTracker.isForeground && !standbyActive) {
+                    webRtcManager.rejectRequest(request, "OPEN_APP_REQUIRED")
+                    postOwnerNotification(
+                        id = NOTIFICATION_CAMERA,
+                        title = "Controller ingin melihat kamera",
+                        text = "Buka DWIX Camera lalu minta ulang dari Controller, atau aktifkan Pemantauan Berkelanjutan di Settings.",
+                        intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    return
                 }
+                // Android 14+: service bertipe kamera MELEMPARKAN SecurityException bila izin kamera belum diberikan.
+                if (!hasPermission(Manifest.permission.CAMERA)) {
+                    webRtcManager.rejectRequest(request, "CAMERA_PERMISSION_DENIED")
+                    return
+                }
+                DwixAgentForegroundService.start(context, "CAMERA")
+                if (!DwixAgentForegroundService.awaitRunning()) {
+                    webRtcManager.rejectRequest(request, "FOREGROUND_SERVICE_NOT_STARTED")
+                    return
+                }
+                webRtcManager.startAuthorizedCameraSession(request)
+            }
+            "MICROPHONE" -> {
+                // Sama seperti kamera: dibolehkan tanpa membuka app kalau foreground service standby sudah berjalan.
+                val standbyActive = preferencesDataStore.companionSettings.first().continuousMonitoringEnabled
+                if (!AppForegroundTracker.isForeground && !standbyActive) {
+                    webRtcManager.rejectRequest(request, "OPEN_APP_REQUIRED")
+                    postOwnerNotification(
+                        id = NOTIFICATION_MICROPHONE,
+                        title = "Controller ingin mendengar audio live",
+                        text = "Buka DWIX Camera lalu minta ulang dari Controller, atau aktifkan Pemantauan Berkelanjutan di Settings.",
+                        intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    return
+                }
+                if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    webRtcManager.rejectRequest(request, "MICROPHONE_PERMISSION_DENIED")
+                    return
+                }
+                DwixAgentForegroundService.start(context, "MICROPHONE")
+                if (!DwixAgentForegroundService.awaitRunning()) {
+                    webRtcManager.rejectRequest(request, "FOREGROUND_SERVICE_NOT_STARTED")
+                    return
+                }
+                webRtcManager.startAuthorizedMicrophoneSession(request)
+            }
+            "SCREEN" -> {
+                val intent = Intent(context, MediaProjectionConsentActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(MediaProjectionConsentActivity.EXTRA_SESSION_ID, request.sessionId)
+                    putExtra(MediaProjectionConsentActivity.EXTRA_DEVICE_ID, request.deviceId)
+                }
+                if (AppForegroundTracker.isForeground) {
+                    context.startActivity(intent)
+                } else {
+                    // Android 10+ memblokir activity dari background: minta pemilik menekan notifikasi persetujuan.
+                    postOwnerNotification(
+                        id = NOTIFICATION_SCREEN,
+                        title = "Controller meminta berbagi layar",
+                        text = "Ketuk untuk menyetujui atau menolak.",
+                        intent = intent,
+                    )
+                }
+            }
+        }
+    }
 
-                override fun onCameraOpening(cameraName: String?) = Unit
-                override fun onFirstFrameAvailable() = Unit
-                override fun onCameraClosed() = Unit
-            },
+    private fun postOwnerNotification(id: Int, title: String, text: String, intent: Intent) {
+        val mgr = context.getSystemService(NotificationManager::class.java) ?: return
+        mgr.createNotificationChannel(
+            NotificationChannel(CONSENT_CHANNEL, "Permintaan dari Controller", NotificationManager.IMPORTANCE_HIGH),
         )
+        val pending = PendingIntent.getActivity(
+            context,
+            id,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CONSENT_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setTimeoutAfter(60_000L)
+            .setContentIntent(pending)
+            .build()
+        runCatching { mgr.notify(id, notification) }
     }
 
-    private fun getOrCreateEgl(): EglBase = eglBase ?: EglBase.create().also { eglBase = it }
-
-    private fun getOrCreateFactory(): PeerConnectionFactory {
-        factory?.let { return it }
-        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
-        val egl = getOrCreateEgl()
-        return PeerConnectionFactory.builder()
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
-            .createPeerConnectionFactory()
-            .also { factory = it }
-    }
-
-    private fun simpleSdpObserver(
-        onCreateSuccess: ((SessionDescription) -> Unit)? = null,
-        onSetSuccess: (() -> Unit)? = null,
-    ) = object : SdpObserver {
-        override fun onCreateSuccess(desc: SessionDescription?) {
-            if (desc != null) onCreateSuccess?.invoke(desc)
-        }
-        override fun onSetSuccess() {
-            onSetSuccess?.invoke()
-        }
-        override fun onCreateFailure(error: String?) = Unit
-        override fun onSetFailure(error: String?) = Unit
+    private suspend fun reportCommandStatus(
+        envelope: CommandRequestEnvelopeDto,
+        status: AgentCommandStatus,
+        result: CommandResultDto? = null,
+        error: CommandErrorDto? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        commandDao.upsert(
+            AgentCommandEntity(
+                commandId = envelope.commandId,
+                deviceId = envelope.targetDeviceId,
+                commandType = envelope.commandType,
+                status = status.name,
+                createdAt = envelope.createdAt,
+                updatedAt = now,
+                expiresAt = envelope.expiresAt,
+                summary = result?.summary,
+                errorCode = error?.code,
+                errorMessage = error?.message,
+            ),
+        )
+        val statusDto = CommandStatusEnvelopeDto(
+            commandId = envelope.commandId,
+            deviceId = pairingStore.current.deviceId,
+            status = status.name,
+            updatedAt = now,
+            result = result,
+            error = error,
+        )
+        webSocketClient.sendFrame("COMMAND_STATUS_UPDATE", json.encodeToString(statusDto))
     }
 }
