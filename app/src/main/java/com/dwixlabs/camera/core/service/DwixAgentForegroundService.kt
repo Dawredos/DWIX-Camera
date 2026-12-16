@@ -7,10 +7,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.Uri
+import androidx.core.content.ContextCompat
 import android.os.Build
-import android.provider.Settings
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -44,6 +45,9 @@ class DwixAgentForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun has(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_SESSION) {
             webRtcManager.stopSession("NOTIFICATION_STOP")
@@ -68,8 +72,13 @@ class DwixAgentForegroundService : Service() {
                 // Standby menyiapkan izin kamera DAN mikrofon sekaligus, karena Controller bisa minta salah satu
                 // kapan saja tanpa HP ini perlu dibuka ulang — itulah gunanya mode ini.
                 var type = 0
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                // Android 14+: tipe FGS hanya boleh dipakai bila izin runtime-nya sudah diberikan, kalau tidak => SecurityException.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && has(Manifest.permission.RECORD_AUDIO)) {
+                    type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && has(Manifest.permission.CAMERA)) {
+                    type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                }
                 type
             }
             else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -77,12 +86,26 @@ class DwixAgentForegroundService : Service() {
             } else 0
         }
 
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(sessionType),
-            fgType,
-        )
+        // Standby tanpa izin kamera/mic sama sekali => tidak ada tipe yang valid di Android 14+. Jangan dipaksa.
+        if (sessionType == "STANDBY" && fgType == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            _running.value = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(sessionType),
+                fgType,
+            )
+        } catch (e: Exception) {
+            // SecurityException / ForegroundServiceStartNotAllowedException: jangan crash, cukup gagalkan sesinya.
+            _running.value = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
         _running.value = true
         return START_NOT_STICKY
     }
@@ -94,18 +117,13 @@ class DwixAgentForegroundService : Service() {
     }
 
     private fun buildNotification(sessionType: String): Notification {
-        // Diarahkan ke App Info Settings (bukan langsung stopSession() di kode) supaya siapa pun yang
-        // pegang HP ini bisa menekan "Force stop" miliknya Android sendiri — itu benar-benar mematikan
-        // seluruh aplikasi (semua service, bukan cuma sesi media yang sedang berjalan), dan itu aksi milik
-        // pemegang HP ini sendiri, bukan sesuatu yang kita jalankan otomatis untuknya.
-        val appInfoIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val stopIntent = Intent(this, DwixAgentForegroundService::class.java).apply {
+            action = ACTION_STOP_SESSION
         }
-        val stopPending = PendingIntent.getActivity(
+        val stopPending = PendingIntent.getService(
             this,
             1,
-            appInfoIntent,
+            stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val label = when (sessionType) {
@@ -160,10 +178,15 @@ class DwixAgentForegroundService : Service() {
             val intent = Intent(context, DwixAgentForegroundService::class.java).apply {
                 putExtra(EXTRA_SESSION_TYPE, sessionType)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                // Mis. ForegroundServiceStartNotAllowedException dari background; awaitRunning() akan false.
+                _running.value = false
             }
         }
     }
