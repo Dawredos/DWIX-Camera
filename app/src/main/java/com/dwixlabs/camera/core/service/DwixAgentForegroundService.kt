@@ -155,7 +155,7 @@ class DwixAgentForegroundService : Service() {
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT) // untuk Android < 8
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(0, "Info aplikasi", appInfoPending)
+            .addAction(0, "Settings", appInfoPending)
             .build()
     }
 
