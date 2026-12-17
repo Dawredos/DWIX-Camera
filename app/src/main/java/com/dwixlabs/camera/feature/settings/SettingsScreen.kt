@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,13 +31,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dwixlabs.camera.BuildConfig
 import com.dwixlabs.camera.core.design.StudioAmber
 import com.dwixlabs.camera.core.design.StudioStatusChip
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings as AndroidSettings
 import com.dwixlabs.camera.domain.model.CameraAspectRatio
 import com.dwixlabs.camera.domain.model.CameraFilterPreset
 import com.dwixlabs.camera.domain.model.CameraLensFacing
@@ -274,11 +282,11 @@ fun DeviceConnectivityScreen(
             item {
                 SettingsSectionCard(title = "DWIX Remote Companion Status") {
                     StudioStatusChip(
-                        label = "Pairing & Sync Planned (Phases 4–8)",
-                        color = StudioAmber,
+                        label = "IoT Companion Active",
+                        color = StudioEmerald,
                     )
                     Text(
-                        text = "Camera features work independently without IoT connectivity. Pairing with DWIX Remote Controller, status sync, notification listener, Fused Location, remote gallery, and WebRTC sessions are scheduled for Phases 4–8 using Protocol v${BuildConfig.PROTOCOL_VERSION}.",
+                        text = "Pairing, status sync, remote camera/microphone, and remote gallery with DWIX Remote Controller using Protocol v${BuildConfig.PROTOCOL_VERSION}.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -310,6 +318,7 @@ fun DeviceConnectivityScreen(
             }
 
             item {
+                val context = LocalContext.current
                 SettingsSectionCard(title = "Pemantauan Berkelanjutan (Baby Monitor)") {
                     SettingsSwitchRow(
                         title = "Mode Pemantauan Berkelanjutan",
@@ -321,6 +330,42 @@ fun DeviceConnectivityScreen(
                         checked = companion.continuousMonitoringEnabled,
                         onCheckedChange = viewModel::setContinuousMonitoringEnabled,
                     )
+                    if (companion.continuousMonitoringEnabled) {
+                        val isIgnoringOptimizations = remember {
+                            val pm = context.getSystemService(PowerManager::class.java)
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                        }
+                        if (!isIgnoringOptimizations) {
+                            Text(
+                                text = "Android bisa mematikan mode ini secara diam-diam saat HP lama tidak disentuh. " +
+                                    "Kecualikan aplikasi ini dari optimasi baterai supaya tetap siaga.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                        Intent(
+                                            AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}"),
+                                        )
+                                    } else {
+                                        Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                },
+                            ) {
+                                Text("Kecualikan dari Optimasi Baterai")
+                            }
+                            Text(
+                                text = "Khusus Samsung: ini TIDAK menonaktifkan \"Sleeping apps\" / \"Put unused apps to sleep\" " +
+                                    "miliknya sendiri. Matikan juga itu untuk aplikasi ini lewat Settings > Apps > DWIX Camera > Battery, " +
+                                    "atau Device Care > Battery — tidak ada cara mengaturnya dari dalam aplikasi.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
 
