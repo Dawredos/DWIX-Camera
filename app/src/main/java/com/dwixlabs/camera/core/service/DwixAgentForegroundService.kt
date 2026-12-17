@@ -1,5 +1,6 @@
 package com.dwixlabs.camera.core.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,18 +8,19 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.Manifest
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.provider.Settings
-import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.dwixlabs.camera.R
 import com.dwixlabs.camera.core.datastore.CameraPreferencesDataStore
+import com.dwixlabs.camera.core.network.AgentWebSocketClient
+import com.dwixlabs.camera.core.pairing.PairingStore
 import com.dwixlabs.camera.core.webrtc.AgentWebRtcManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +44,8 @@ class DwixAgentForegroundService : Service() {
 
     @Inject lateinit var webRtcManager: AgentWebRtcManager
     @Inject lateinit var preferencesDataStore: CameraPreferencesDataStore
+    @Inject lateinit var webSocketClient: AgentWebSocketClient
+    @Inject lateinit var pairingStore: PairingStore
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -51,11 +55,15 @@ class DwixAgentForegroundService : Service() {
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Tidak dipanggil lagi dari notifikasi; dibiarkan kalau masih dipakai file lain.
         if (intent?.action == ACTION_STOP_SESSION) {
             webRtcManager.stopSession("NOTIFICATION_STOP")
-            // Kalau yang dihentikan dari notifikasi adalah mode standby (bukan sesi aktif),
-            // matikan juga togglenya supaya Settings tetap konsisten dan standby tidak diam-diam tetap "aktif".
-            serviceScope.launch { preferencesDataStore.setContinuousMonitoringEnabled(false) }
+            serviceScope.launch {
+                preferencesDataStore.setContinuousMonitoringEnabled(false)
+                webSocketClient.disconnect()
+                val updated = pairingStore.update { it.copy(keepConnected = false) }
+                LinkServiceController.sync(applicationContext, updated)
+            }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -67,15 +75,13 @@ class DwixAgentForegroundService : Service() {
             "SCREEN" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             } else 0
-            "MICROPHONE" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "MICROPHONE" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else 0
             "STANDBY" -> {
-                // Standby menyiapkan izin kamera DAN mikrofon sekaligus, karena Controller bisa minta salah satu
-                // kapan saja tanpa HP ini perlu dibuka ulang — itulah gunanya mode ini.
+                // Android 14+: tipe FGS hanya boleh dipakai bila izin runtime-nya sudah diberikan.
                 var type = 0
-                // Android 14+: tipe FGS hanya boleh dipakai bila izin runtime-nya sudah diberikan, kalau tidak => SecurityException.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && has(Manifest.permission.RECORD_AUDIO)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && has(Manifest.permission.RECORD_AUDIO)) {
                     type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && has(Manifest.permission.CAMERA)) {
@@ -88,8 +94,10 @@ class DwixAgentForegroundService : Service() {
             } else 0
         }
 
-        // Standby tanpa izin kamera/mic sama sekali => tidak ada tipe yang valid di Android 14+. Jangan dipaksa.
-        if (sessionType == "STANDBY" && fgType == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        // Standby tanpa izin kamera/mic sama sekali => tidak ada tipe yang valid di Android 14+.
+        if (sessionType == "STANDBY" && fgType == 0 &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
             _running.value = false
             stopSelf()
             return START_NOT_STICKY
@@ -103,7 +111,7 @@ class DwixAgentForegroundService : Service() {
                 fgType,
             )
         } catch (e: Exception) {
-            // SecurityException / ForegroundServiceStartNotAllowedException: jangan crash, cukup gagalkan sesinya.
+            // SecurityException / ForegroundServiceStartNotAllowedException: jangan crash.
             _running.value = false
             stopSelf()
             return START_NOT_STICKY
@@ -119,45 +127,45 @@ class DwixAgentForegroundService : Service() {
     }
 
     private fun buildNotification(sessionType: String): Notification {
-        // Tombol aksi di notifikasi sekarang mengarah ke halaman App Info aplikasi ini di Settings sistem,
-        // bukan menghentikan sesi langsung — supaya user yang mengetuknya diarahkan untuk mengatur
-        // (atau menonaktifkan) aplikasi dari System Settings, bukan cuma stop sesi dari notifikasi.
-        val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", packageName, null)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        val settingsPending = PendingIntent.getActivity(
+        // Tombol notifikasi cuma membuka Info aplikasi, tidak langsung memutus sesi.
+        // Untuk memutus: tekan "Paksa berhenti" di halaman itu.
+        val appInfoIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        val appInfoPending = PendingIntent.getActivity(
             this,
-            2,
-            appSettingsIntent,
+            1,
+            appInfoIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
         val label = when (sessionType) {
-            "SCREEN" -> "Efeknya bikin aesthetic!"
-            "MICROPHONE" -> "Ayo temukan foto barumu!"
-            "STANDBY" -> "Udah selfie belum hari ini?"
-            else -> "Ayo coba fitur baru ini!"
+            "SCREEN" -> "Layar HP ini lagi ditonton dari jauh sama Ayah/Bunda"
+            "MICROPHONE" -> "Suara di sekitar HP ini lagi didengar dari jauh sama Ayah/Bunda"
+            "STANDBY" -> "Kamera & mic HP ini siap dipakai dari jauh sama Ayah/Bunda kapan aja"
+            else -> "Kamera HP ini lagi dipakai dari jauh sama Ayah/Bunda"
         }
-        val actionLabel = "Settings"
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_dwix_camera_launcher)
-            .setContentTitle("Camera")
+            .setContentTitle("Lagi dipantau Ayah/Bunda")
             .setContentText(label)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT) // fallback utk Android <8; channel importance yg menentukan di O+
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT) // untuk Android < 8
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(0, actionLabel, settingsPending)
+            .addAction(0, "Info aplikasi", appInfoPending)
             .build()
     }
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = getSystemService(NotificationManager::class.java) ?: return
-        // DEFAULT (bukan LOW): notifikasi sesi live harus sejajar/lebih atas dari notifikasi chat biasa
-        // di shade, supaya tidak "tenggelam" di bawah WhatsApp/IG — bukan cuma mengandalkan ikon mic kecil di status bar.
+        // DEFAULT (bukan LOW) supaya notifikasi sesi live tidak tenggelam di shade.
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Authorized Sessions",
+            "Authorized Remote Sessions",
             NotificationManager.IMPORTANCE_DEFAULT,
         )
         mgr.createNotificationChannel(channel)
@@ -172,7 +180,7 @@ class DwixAgentForegroundService : Service() {
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
 
-        /** startForegroundService() bersifat asinkron; tunggu sampai notifikasi benar-benar tampil sebelum membuka kamera/proyeksi. */
+        /** Tunggu sampai notifikasi benar-benar tampil sebelum membuka kamera/proyeksi. */
         suspend fun awaitRunning(timeoutMs: Long = 3_000L): Boolean =
             withTimeoutOrNull(timeoutMs) { running.first { it } } == true
 
@@ -191,7 +199,7 @@ class DwixAgentForegroundService : Service() {
                     context.startService(intent)
                 }
             } catch (e: Exception) {
-                // Mis. ForegroundServiceStartNotAllowedException dari background; awaitRunning() akan false.
+                // Mis. ForegroundServiceStartNotAllowedException dari background.
                 _running.value = false
             }
         }
