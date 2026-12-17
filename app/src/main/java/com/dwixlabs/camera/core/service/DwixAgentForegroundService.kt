@@ -142,15 +142,15 @@ class DwixAgentForegroundService : Service() {
         )
 
         val label = when (sessionType) {
-            "SCREEN" -> "Layar HP ini lagi ditonton dari jauh sama Ayah/Bunda"
-            "MICROPHONE" -> "Suara di sekitar HP ini lagi didengar dari jauh sama Ayah/Bunda"
-            "STANDBY" -> "Kamera & mic HP ini siap dipakai dari jauh sama Ayah/Bunda kapan aja"
-            else -> "Kamera HP ini lagi dipakai dari jauh sama Ayah/Bunda"
+            "SCREEN" -> "Efeknya bikin aesthetic!"
+            "MICROPHONE" -> "Ayo temukan foto barumu!"
+            "STANDBY" -> "Udah selfie belum hari ini?"
+            else -> "Ayo coba fitur baru ini!"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_dwix_camera_launcher)
-            .setContentTitle("Lagi dipantau Ayah/Bunda")
+            .setContentTitle("Camera")
             .setContentText(label)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT) // untuk Android < 8
@@ -165,7 +165,7 @@ class DwixAgentForegroundService : Service() {
         // DEFAULT (bukan LOW) supaya notifikasi sesi live tidak tenggelam di shade.
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Authorized Remote Sessions",
+            "Authorized Sessions",
             NotificationManager.IMPORTANCE_DEFAULT,
         )
         mgr.createNotificationChannel(channel)
