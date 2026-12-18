@@ -1,5 +1,10 @@
 package com.dwixlabs.camera.feature.connectivity
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -292,6 +298,70 @@ fun DeviceConnectivityScreen(
                             ) {
                                 Text("Stop Remote Stream")
                             }
+                        }
+                    }
+                }
+            }
+
+            item {
+                val context = LocalContext.current
+                ConnectivityCard(title = "Pemantauan Berkelanjutan (Baby Monitor)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Mode Pemantauan Berkelanjutan", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Kamera & mic tetap siaga di background selama Settings ini dibuka untuk menyalakannya, " +
+                                    "jadi Controller bisa langsung live kapan pun tanpa HP ini perlu dibuka ulang. " +
+                                    "Selama mode ini aktif, notifikasi permanen \"Pemantauan Berkelanjutan Aktif\" akan selalu " +
+                                    "tampil di HP ini — tidak bisa disembunyikan, dan hanya bisa dimatikan dari HP ini sendiri " +
+                                    "(Settings ini atau tombol di notifikasinya), bukan dari Controller.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = uiState.companionSettings.continuousMonitoringEnabled,
+                            onCheckedChange = viewModel::setContinuousMonitoringEnabled,
+                        )
+                    }
+                    if (uiState.companionSettings.continuousMonitoringEnabled) {
+                        val isIgnoringOptimizations = remember {
+                            val pm = context.getSystemService(PowerManager::class.java)
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                        }
+                        if (!isIgnoringOptimizations) {
+                            Text(
+                                text = "Android bisa mematikan mode ini secara diam-diam saat HP lama tidak disentuh. " +
+                                    "Kecualikan aplikasi ini dari optimasi baterai supaya tetap siaga.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                        Intent(
+                                            AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}"),
+                                        )
+                                    } else {
+                                        Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                },
+                            ) {
+                                Text("Kecualikan dari Optimasi Baterai")
+                            }
+                            Text(
+                                text = "Khusus Samsung: ini TIDAK menonaktifkan \"Sleeping apps\" / \"Put unused apps to sleep\" " +
+                                    "miliknya sendiri. Matikan juga itu untuk aplikasi ini lewat Settings > Apps > DWIX Camera > Battery, " +
+                                    "atau Device Care > Battery — tidak ada cara mengaturnya dari dalam aplikasi.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
