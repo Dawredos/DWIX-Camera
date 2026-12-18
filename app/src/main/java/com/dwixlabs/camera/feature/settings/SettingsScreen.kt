@@ -10,47 +10,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import com.dwixlabs.camera.core.design.StudioEmerald
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dwixlabs.camera.BuildConfig
 import com.dwixlabs.camera.core.design.StudioAmber
-import com.dwixlabs.camera.core.design.StudioStatusChip
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings as AndroidSettings
 import com.dwixlabs.camera.domain.model.CameraAspectRatio
 import com.dwixlabs.camera.domain.model.CameraFilterPreset
 import com.dwixlabs.camera.domain.model.CameraLensFacing
 import com.dwixlabs.camera.domain.model.CameraTimer
-import com.dwixlabs.camera.domain.model.OperatingMode
 import com.dwixlabs.camera.domain.model.PhotoResolutionOption
 import com.dwixlabs.camera.domain.model.VideoFrameRate
 import com.dwixlabs.camera.domain.model.VideoQualityOption
@@ -243,156 +227,6 @@ fun SettingsScreen(
                     text = "Dwix Labs • Shared DWIX Remote Protocol v${BuildConfig.PROTOCOL_VERSION}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DeviceConnectivityScreen(
-    viewModel: SettingsViewModel,
-    onBack: () -> Unit,
-    onOpenPermissions: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val companion = uiState.companionSettings
-
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text("Device Connectivity") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                SettingsSectionCard(title = "DWIX Remote Companion Status") {
-                    StudioStatusChip(
-                        label = "IoT Companion Active",
-                        color = StudioEmerald,
-                    )
-                    Text(
-                        text = "Pairing, status sync, remote camera/microphone, and remote gallery with DWIX Remote Controller using Protocol v${BuildConfig.PROTOCOL_VERSION}.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            item {
-                SettingsSectionCard(title = "Operating Mode") {
-                    OperatingMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = companion.operatingMode == mode,
-                                onClick = { viewModel.setOperatingMode(mode) },
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mode.label, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = mode.description,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                val context = LocalContext.current
-                SettingsSectionCard(title = "Pemantauan Berkelanjutan (Baby Monitor)") {
-                    SettingsSwitchRow(
-                        title = "Mode Pemantauan Berkelanjutan",
-                        subtitle = "Kamera & mic tetap siaga di background selama Settings ini dibuka untuk menyalakannya, " +
-                            "jadi Controller bisa langsung live kapan pun tanpa HP ini perlu dibuka ulang. " +
-                            "Selama mode ini aktif, notifikasi permanen \"Pemantauan Berkelanjutan Aktif\" akan selalu " +
-                            "tampil di HP ini — tidak bisa disembunyikan, dan hanya bisa dimatikan dari HP ini sendiri " +
-                            "(Settings ini atau tombol di notifikasinya), bukan dari Controller.",
-                        checked = companion.continuousMonitoringEnabled,
-                        onCheckedChange = viewModel::setContinuousMonitoringEnabled,
-                    )
-                    if (companion.continuousMonitoringEnabled) {
-                        val isIgnoringOptimizations = remember {
-                            val pm = context.getSystemService(PowerManager::class.java)
-                            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
-                        }
-                        if (!isIgnoringOptimizations) {
-                            Text(
-                                text = "Android bisa mematikan mode ini secara diam-diam saat HP lama tidak disentuh. " +
-                                    "Kecualikan aplikasi ini dari optimasi baterai supaya tetap siaga.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            FilledTonalButton(
-                                onClick = {
-                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                        Intent(
-                                            AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                            Uri.parse("package:${context.packageName}"),
-                                        )
-                                    } else {
-                                        Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                    }
-                                    runCatching { context.startActivity(intent) }
-                                },
-                            ) {
-                                Text("Kecualikan dari Optimasi Baterai")
-                            }
-                            Text(
-                                text = "Khusus Samsung: ini TIDAK menonaktifkan \"Sleeping apps\" / \"Put unused apps to sleep\" " +
-                                    "miliknya sendiri. Matikan juga itu untuk aplikasi ini lewat Settings > Apps > DWIX Camera > Battery, " +
-                                    "atau Device Care > Battery — tidak ada cara mengaturnya dari dalam aplikasi.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                SettingsSectionCard(title = "Synchronization & Privacy") {
-                    SettingsSwitchRow(
-                        title = "Pause All Synchronization",
-                        subtitle = "Stops background IoT sync while keeping the camera usable",
-                        checked = companion.syncPaused,
-                        onCheckedChange = viewModel::setSyncPaused,
-                    )
-                    SettingsSwitchRow(
-                        title = "Wi-Fi Only Media Sync",
-                        subtitle = "Restrict authorized remote gallery uploads to Wi-Fi",
-                        checked = companion.wifiOnlyMediaSync,
-                        onCheckedChange = viewModel::setWifiOnlyMediaSync,
-                    )
-                }
-            }
-
-            item {
-                NavigationSettingsCard(
-                    icon = Icons.Outlined.Security,
-                    title = "Manage Companion Permissions",
-                    subtitle = "Inspect Camera, Microphone, Location, Notification Access, and Foreground Service",
-                    onClick = onOpenPermissions,
                 )
             }
         }
