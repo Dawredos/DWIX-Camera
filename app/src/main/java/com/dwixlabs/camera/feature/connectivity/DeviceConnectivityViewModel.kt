@@ -1,5 +1,6 @@
 package com.dwixlabs.camera.feature.connectivity
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dwixlabs.camera.core.database.AgentCommandDao
@@ -10,6 +11,7 @@ import com.dwixlabs.camera.core.network.AgentSocketState
 import com.dwixlabs.camera.core.network.protocol.DeviceStatusSyncDto
 import com.dwixlabs.camera.core.network.protocol.LocationUpdateDto
 import com.dwixlabs.camera.core.pairing.PairingState
+import com.dwixlabs.camera.core.service.DwixAgentForegroundService
 import com.dwixlabs.camera.core.webrtc.ActiveAgentMediaSession
 import com.dwixlabs.camera.core.webrtc.AgentWebRtcManager
 import com.dwixlabs.camera.data.repository.AgentCompanionRepository
@@ -17,6 +19,7 @@ import com.dwixlabs.camera.domain.model.IotCompanionSettings
 import com.dwixlabs.camera.domain.model.OperatingMode
 import com.dwixlabs.camera.domain.repository.CameraSettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +43,7 @@ data class DeviceConnectivityUiState(
 
 @HiltViewModel
 class DeviceConnectivityViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val companionRepository: AgentCompanionRepository,
     private val cameraSettingsRepository: CameraSettingsRepository,
     private val webRtcManager: AgentWebRtcManager,
@@ -124,6 +128,21 @@ class DeviceConnectivityViewModel @Inject constructor(
 
     fun setOperatingMode(mode: OperatingMode) {
         viewModelScope.launch { cameraSettingsRepository.setOperatingMode(mode) }
+    }
+
+    /**
+     * Harus dipanggil dari UI yang sedang foreground. Android melarang menyalakan foreground
+     * service tipe kamera/mikrofon dari background, jadi service standby dinyalakan di sini.
+     */
+    fun setContinuousMonitoringEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cameraSettingsRepository.setContinuousMonitoringEnabled(enabled)
+            if (enabled) {
+                DwixAgentForegroundService.start(context, "STANDBY")
+            } else {
+                DwixAgentForegroundService.stop(context)
+            }
+        }
     }
 
     fun setSyncPaused(paused: Boolean) {
