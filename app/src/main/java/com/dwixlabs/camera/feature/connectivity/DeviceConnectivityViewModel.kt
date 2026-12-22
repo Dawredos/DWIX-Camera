@@ -139,8 +139,10 @@ class DeviceConnectivityViewModel @Inject constructor(
             cameraSettingsRepository.setContinuousMonitoringEnabled(enabled)
             if (enabled) {
                 DwixAgentForegroundService.start(context, "STANDBY")
+                feedbackFlow.value = "Continuous monitoring is ON. A permanent notification will stay visible on this phone while it's active."
             } else {
                 DwixAgentForegroundService.stop(context)
+                feedbackFlow.value = "Continuous monitoring turned off."
             }
         }
     }
@@ -152,17 +154,6 @@ class DeviceConnectivityViewModel @Inject constructor(
     fun setWifiOnlyMediaSync(wifiOnly: Boolean) {
         viewModelScope.launch {
             cameraSettingsRepository.setWifiOnlyMediaSync(wifiOnly)
-        }
-    }
-
-    fun setContinuousMonitoringEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            cameraSettingsRepository.setContinuousMonitoringEnabled(enabled)
-            feedbackFlow.value = if (enabled) {
-                "Continuous monitoring is ON. A permanent notification will stay visible on this phone while it's active."
-            } else {
-                "Continuous monitoring turned off."
-            }
         }
     }
 
