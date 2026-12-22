@@ -1,3 +1,4 @@
+
 package com.dwixlabs.camera.feature.connectivity
 
 import android.content.Intent
@@ -72,8 +73,12 @@ fun DeviceConnectivityScreen(
     val clipboard = LocalClipboardManager.current
 
     val pairing = uiState.pairing
-    var deviceName by remember(pairing?.deviceName) { mutableStateOf(pairing?.deviceName.orEmpty()) }
-    var relayUrl by remember(pairing?.relayUrl) { mutableStateOf(pairing?.relayUrl.orEmpty()) }
+    var deviceName by remember(pairing?.deviceName) {
+        mutableStateOf(pairing?.deviceName.orEmpty())
+    }
+    var relayUrl by remember(pairing?.relayUrl) {
+        mutableStateOf(pairing?.relayUrl.orEmpty())
+    }
     var excludedPkgInput by remember { mutableStateOf("") }
     var showUnpairDialog by remember { mutableStateOf(false) }
 
@@ -87,17 +92,26 @@ fun DeviceConnectivityScreen(
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
             title = { Text("Unpair from Controller?") },
-            text = { Text("The Controller will lose access immediately. You can pair again with a new code.") },
+            text = {
+                Text(
+                    "The Controller will lose access immediately. " +
+                        "You can pair again with a new code."
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showUnpairDialog = false
                         viewModel.unpair()
                     },
-                ) { Text("Unpair") }
+                ) {
+                    Text("Unpair")
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showUnpairDialog = false }) {
+                    Text("Cancel")
+                }
             },
         )
     }
@@ -110,7 +124,10 @@ fun DeviceConnectivityScreen(
                 title = { Text("Device Connectivity") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back"
+                        )
                     }
                 },
             )
@@ -130,22 +147,43 @@ fun DeviceConnectivityScreen(
                         pairing.isPaired -> StudioEmerald
                         else -> StudioAmber
                     }
+
                     val chipLabel = when {
-                        pairing == null || !pairing.isRelayConfigured -> "Relay not set"
-                        pairing.isPaired && uiState.controllerOnline -> "Paired • Controller online"
-                        pairing.isPaired -> "Paired • waiting for Controller"
-                        pairing.hasActiveCode() -> "Waiting for Controller to enter the code"
+                        pairing == null || !pairing.isRelayConfigured ->
+                            "Relay not set"
+
+                        pairing.isPaired && uiState.controllerOnline ->
+                            "Paired • Controller online"
+
+                        pairing.isPaired ->
+                            "Paired • waiting for Controller"
+
+                        pairing.hasActiveCode() ->
+                            "Waiting for Controller to enter the code"
+
                         else -> "Not paired"
                     }
-                    StudioStatusChip(label = chipLabel, color = chipColor)
+
+                    StudioStatusChip(
+                        label = chipLabel,
+                        color = chipColor
+                    )
+
                     Text(
                         text = "Socket: ${uiState.socketState.name} • Protocol v${BuildConfig.PROTOCOL_VERSION} • No account, no key pair",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
                     if (pairing != null) {
-                        Text("Device: ${pairing.deviceName}", style = MaterialTheme.typography.bodyMedium)
-                        Text("Device ID: ${pairing.deviceId}", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "Device: ${pairing.deviceName}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            "Device ID: ${pairing.deviceId}",
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
                 }
             }
@@ -159,86 +197,122 @@ fun DeviceConnectivityScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                    if (pairing?.hasActiveCode() == true) {
-                        Text(
-                            text = pairing.activeCode.orEmpty(),
-                            style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = StudioAmber,
-                        )
-                        Text(
-                            text = "Enter this code in DWIX Remote Controller within 5 minutes. It works once.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(onClick = viewModel::cancelPairing) { Text("Cancel Code") }
-                    } else {
-                        Text(
-                            text = if (pairing?.isPaired == true) {
-                                "Connected automatically on every start. Generate a code to add another Controller."
-                            } else {
-                                "Generate a code, then type it into DWIX Remote Controller. No login needed."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = viewModel::generatePairingCode,
-                            enabled = pairing?.isRelayConfigured == true,
-                        ) {
-                            Text(if (pairing?.isPaired == true) "Add Controller" else "Generate Code")
-                        }
-                        if (pairing?.isRelayConfigured == true) {
-                            FilledTonalButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(viewModel.pairingLink()))
-                                    viewModel.onPairingLinkCopied()
-                                },
+                        if (pairing?.hasActiveCode() == true) {
+                            Text(
+                                text = pairing.activeCode.orEmpty(),
+                                style = MaterialTheme.typography.displaySmall.copy(
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = StudioAmber,
+                            )
+
+                            Text(
+                                text = "Enter this code in DWIX Remote Controller within 5 minutes. It works once.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            OutlinedButton(
+                                onClick = viewModel::cancelPairing
                             ) {
-                                Text("Copy Link")
+                                Text("Cancel Code")
+                            }
+                        } else {
+                            Text(
+                                text = if (pairing?.isPaired == true) {
+                                    "Connected automatically on every start. Generate a code to add another Controller."
+                                } else {
+                                    "Generate a code, then type it into DWIX Remote Controller. No login needed."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = viewModel::generatePairingCode,
+                                enabled = pairing?.isRelayConfigured == true,
+                            ) {
+                                Text(
+                                    if (pairing?.isPaired == true) {
+                                        "Add Controller"
+                                    } else {
+                                        "Generate Code"
+                                    }
+                                )
+                            }
+
+                            if (pairing?.isRelayConfigured == true) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        clipboard.setText(
+                                            AnnotatedString(viewModel.pairingLink())
+                                        )
+                                        viewModel.onPairingLinkCopied()
+                                    },
+                                ) {
+                                    Text("Copy Link")
+                                }
                             }
                         }
-                    }
-                    if (pairing?.isPaired == true) {
-                        OutlinedButton(
-                            onClick = { showUnpairDialog = true },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        ) {
-                            Text("Unpair")
-                        }
-                    }
 
+                        if (pairing?.isPaired == true) {
+                            OutlinedButton(
+                                onClick = { showUnpairDialog = true },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                            ) {
+                                Text("Unpair")
+                            }
+                        }
                     }
 
                     OutlinedTextField(
                         value = deviceName,
                         onValueChange = { deviceName = it },
-                        label = { Text("Device name shown on Controller") },
+                        label = {
+                            Text("Device name shown on Controller")
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    FilledTonalButton(onClick = { viewModel.renameDevice(deviceName) }) { Text("Save Name") }
+
+                    FilledTonalButton(
+                        onClick = { viewModel.renameDevice(deviceName) }
+                    ) {
+                        Text("Save Name")
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Stay connected in background", style = MaterialTheme.typography.titleMedium)
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                "Stay connected in background",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                             Text(
                                 "Keeps one idle connection so the Controller can reach this phone. Turn off to connect only while the app is open.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+
                         Switch(
                             checked = pairing?.keepConnected ?: true,
                             onCheckedChange = viewModel::setKeepConnected,
                         )
                     }
-                    if (pairing?.isPaired == true && pairing?.keepConnected != false) {
+
+                    if (pairing?.isPaired == true && pairing.keepConnected) {
                         BackgroundReliabilityRow()
                     }
                 }
@@ -251,6 +325,7 @@ fun DeviceConnectivityScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
                     OutlinedTextField(
                         value = relayUrl,
                         onValueChange = { relayUrl = it },
@@ -258,27 +333,43 @@ fun DeviceConnectivityScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    FilledTonalButton(onClick = { viewModel.saveRelayUrl(relayUrl) }) { Text("Save Relay") }
+
+                    FilledTonalButton(
+                        onClick = { viewModel.saveRelayUrl(relayUrl) }
+                    ) {
+                        Text("Save Relay")
+                    }
                 }
             }
 
             if (pairing?.isPaired == true) {
                 item {
-                    ConnectivityCard(title = "Sync Diagnostics (Status & Location)") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = viewModel::syncTelemetryNow) {
+                    ConnectivityCard(
+                        title = "Sync Diagnostics (Status & Location)"
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = viewModel::syncTelemetryNow
+                            ) {
                                 Text("Sync Status")
                             }
-                            FilledTonalButton(onClick = viewModel::syncLocationNow) {
+
+                            FilledTonalButton(
+                                onClick = viewModel::syncLocationNow
+                            ) {
                                 Text("Sync Location")
                             }
                         }
+
                         uiState.lastTelemetry?.let { t ->
                             Text(
                                 text = "Last Telemetry: ${t.batteryPercent}% • ${t.networkType} • Temp ${t.batteryTempCelsius ?: "--"}°C",
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         }
+
                         uiState.lastLocation?.let { loc ->
                             Text(
                                 text = "Last Location: ${loc.latitude}, ${loc.longitude} (±${loc.accuracyMeters}m)",
@@ -289,12 +380,20 @@ fun DeviceConnectivityScreen(
                 }
 
                 item {
-                    ConnectivityCard(title = "Active Remote WebRTC Session") {
-                        Text(uiState.activeMediaSession.statusNote, style = MaterialTheme.typography.bodyMedium)
+                    ConnectivityCard(
+                        title = "Active Remote WebRTC Session"
+                    ) {
+                        Text(
+                            uiState.activeMediaSession.statusNote,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+
                         if (uiState.activeMediaSession.isActive) {
                             Button(
                                 onClick = viewModel::stopActiveWebRtcSession,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                ),
                             ) {
                                 Text("Stop Remote Stream")
                             }
@@ -305,60 +404,80 @@ fun DeviceConnectivityScreen(
 
             item {
                 val context = LocalContext.current
-                ConnectivityCard(title = "Pemantauan Berkelanjutan (Baby Monitor)") {
+
+                ConnectivityCard(
+                    title = "Pemantauan Berkelanjutan (Baby Monitor)"
+                ) {
+                    Text(
+                        text = "Saat aktif, kamera dan mikrofon tetap siaga di background sehingga Controller dapat meminta live view tanpa harus membuka aplikasi ini terlebih dahulu. Notifikasi permanen akan selalu tampil selama fitur ini aktif.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Mode Pemantauan Berkelanjutan", style = MaterialTheme.typography.titleMedium)
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Text(
-                                text = "Kamera & mic tetap siaga di background selama Settings ini dibuka untuk menyalakannya, " +
-                                    "jadi Controller bisa langsung live kapan pun tanpa HP ini perlu dibuka ulang. " +
-                                    "Selama mode ini aktif, notifikasi permanen \"Pemantauan Berkelanjutan Aktif\" akan selalu " +
-                                    "tampil di HP ini — tidak bisa disembunyikan, dan hanya bisa dimatikan dari HP ini sendiri " +
-                                    "(Settings ini atau tombol di notifikasinya), bukan dari Controller.",
+                                "Mode Pemantauan Berkelanjutan",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Kamera dan mikrofon tetap siaga di background. Mode ini hanya dapat dimatikan dari HP ini sendiri melalui Settings atau tombol pada notifikasi, bukan dari Controller.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+
                         Switch(
                             checked = uiState.companionSettings.continuousMonitoringEnabled,
                             onCheckedChange = viewModel::setContinuousMonitoringEnabled,
                         )
                     }
+
                     if (uiState.companionSettings.continuousMonitoringEnabled) {
+                        StudioStatusChip(
+                            label = "Active — notification visible on this phone",
+                            color = StudioAmber
+                        )
+
                         val isIgnoringOptimizations = remember {
-                            val pm = context.getSystemService(PowerManager::class.java)
-                            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                context.getSystemService(PowerManager::class.java)
+                                    ?.isIgnoringBatteryOptimizations(context.packageName)
+                                    ?: true
+                            } else {
+                                true
+                            }
                         }
+
                         if (!isIgnoringOptimizations) {
                             Text(
-                                text = "Android bisa mematikan mode ini secara diam-diam saat HP lama tidak disentuh. " +
-                                    "Kecualikan aplikasi ini dari optimasi baterai supaya tetap siaga.",
+                                text = "Android bisa menghentikan aktivitas background ketika HP lama tidak digunakan. Kecualikan aplikasi ini dari optimasi baterai agar pemantauan lebih dapat diandalkan.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error,
                             )
+
                             FilledTonalButton(
                                 onClick = {
-                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                        Intent(
-                                            AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                            Uri.parse("package:${context.packageName}"),
-                                        )
-                                    } else {
-                                        Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    val intent = Intent(
+                                        AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    runCatching {
+                                        context.startActivity(intent)
                                     }
-                                    runCatching { context.startActivity(intent) }
                                 },
                             ) {
                                 Text("Kecualikan dari Optimasi Baterai")
                             }
+
                             Text(
-                                text = "Khusus Samsung: ini TIDAK menonaktifkan \"Sleeping apps\" / \"Put unused apps to sleep\" " +
-                                    "miliknya sendiri. Matikan juga itu untuk aplikasi ini lewat Settings > Apps > DWIX Camera > Battery, " +
-                                    "atau Device Care > Battery — tidak ada cara mengaturnya dari dalam aplikasi.",
+                                text = "Khusus Samsung: pengecualian ini tidak otomatis menonaktifkan Sleeping apps atau Put unused apps to sleep. Periksa Settings > Apps > DWIX Camera > Battery atau Device Care > Battery secara manual.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -376,10 +495,18 @@ fun DeviceConnectivityScreen(
                         ) {
                             RadioButton(
                                 selected = uiState.companionSettings.operatingMode == mode,
-                                onClick = { viewModel.setOperatingMode(mode) },
+                                onClick = {
+                                    viewModel.setOperatingMode(mode)
+                                },
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mode.label, style = MaterialTheme.typography.titleMedium)
+
+                            Column(
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    mode.label,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
                                 Text(
                                     mode.description,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -394,18 +521,25 @@ fun DeviceConnectivityScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Pause All Synchronization", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Pause All Synchronization",
+                            style = MaterialTheme.typography.titleMedium
+                        )
                         Switch(
                             checked = uiState.companionSettings.syncPaused,
                             onCheckedChange = viewModel::setSyncPaused,
                         )
                     }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Wi-Fi Only Media Sync", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Wi-Fi Only Media Sync",
+                            style = MaterialTheme.typography.titleMedium
+                        )
                         Switch(
                             checked = uiState.companionSettings.wifiOnlyMediaSync,
                             onCheckedChange = viewModel::setWifiOnlyMediaSync,
@@ -424,28 +558,47 @@ fun DeviceConnectivityScreen(
                         OutlinedTextField(
                             value = excludedPkgInput,
                             onValueChange = { excludedPkgInput = it },
-                            label = { Text("Package name (e.g., com.bank.app)") },
+                            label = {
+                                Text("Package name (e.g., com.bank.app)")
+                            },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
+
                         FilledTonalButton(
                             onClick = {
-                                viewModel.excludeNotificationPackage(excludedPkgInput)
+                                viewModel.excludeNotificationPackage(
+                                    excludedPkgInput
+                                )
                                 excludedPkgInput = ""
                             },
                         ) {
                             Text("Exclude")
                         }
                     }
+
                     uiState.excludedApps.forEach { excluded ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(excluded.packageName, style = MaterialTheme.typography.bodyMedium)
-                            IconButton(onClick = { viewModel.includeNotificationPackage(excluded.packageName) }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Remove exclusion")
+                            Text(
+                                excluded.packageName,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    viewModel.includeNotificationPackage(
+                                        excluded.packageName
+                                    )
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Remove exclusion"
+                                )
                             }
                         }
                     }
@@ -453,8 +606,15 @@ fun DeviceConnectivityScreen(
             }
 
             item {
-                OutlinedButton(onClick = onOpenPermissions, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                OutlinedButton(
+                    onClick = onOpenPermissions,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Outlined.Security,
+                        contentDescription = null,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
                     Text("Review All Permissions & Services")
                 }
             }
@@ -468,8 +628,13 @@ private fun ConnectivityCard(
     content: @Composable () -> Unit,
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+        ),
     ) {
         Column(
             modifier = Modifier
@@ -477,7 +642,10 @@ private fun ConnectivityCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge
+            )
             content()
         }
     }

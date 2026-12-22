@@ -1,3 +1,4 @@
+
 package com.dwixlabs.camera.feature.settings
 
 import androidx.compose.foundation.BorderStroke
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -58,7 +60,10 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Settings",
+                style = MaterialTheme.typography.headlineSmall
+            )
             Text(
                 text = "DWIX Camera • Dwix Labs",
                 style = MaterialTheme.typography.bodyMedium,
@@ -68,39 +73,72 @@ fun SettingsScreen(
 
         item {
             SettingsSectionCard(title = "Camera Settings") {
-                Text("Default Camera", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Default Camera",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     CameraLensFacing.entries.forEachIndexed { index, lens ->
                         SegmentedButton(
                             selected = cam.defaultLensFacing == lens,
-                            onClick = { viewModel.setDefaultLens(lens) },
-                            shape = SegmentedButtonDefaults.itemShape(index, CameraLensFacing.entries.size),
+                            onClick = {
+                                viewModel.setDefaultLens(lens)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                CameraLensFacing.entries.size
+                            ),
                         ) {
                             Text(lens.label)
                         }
                     }
                 }
 
-                Text("Aspect Ratio", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Aspect Ratio",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     CameraAspectRatio.entries.forEachIndexed { index, ratio ->
                         SegmentedButton(
                             selected = cam.aspectRatio == ratio,
-                            onClick = { viewModel.setAspectRatio(ratio) },
-                            shape = SegmentedButtonDefaults.itemShape(index, CameraAspectRatio.entries.size),
+                            onClick = {
+                                viewModel.setAspectRatio(ratio)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                CameraAspectRatio.entries.size
+                            ),
                         ) {
                             Text(ratio.label)
                         }
                     }
                 }
 
-                Text("Timer", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Timer",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     CameraTimer.entries.forEachIndexed { index, timer ->
                         SegmentedButton(
                             selected = cam.timer == timer,
-                            onClick = { viewModel.setTimer(timer) },
-                            shape = SegmentedButtonDefaults.itemShape(index, CameraTimer.entries.size),
+                            onClick = {
+                                viewModel.setTimer(timer)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                CameraTimer.entries.size
+                            ),
                         ) {
                             Text(timer.label)
                         }
@@ -113,18 +151,21 @@ fun SettingsScreen(
                     checked = cam.gridLinesEnabled,
                     onCheckedChange = viewModel::setGridLines,
                 )
+
                 SettingsSwitchRow(
                     title = "Shutter Sound",
                     subtitle = "Play shutter feedback when hardware permits",
                     checked = cam.shutterSoundEnabled,
                     onCheckedChange = viewModel::setShutterSound,
                 )
+
                 SettingsSwitchRow(
                     title = "Stabilization",
                     subtitle = "Use camera stabilization where hardware supports",
                     checked = cam.stabilizationEnabled,
                     onCheckedChange = viewModel::setStabilization,
                 )
+
                 Text(
                     text = "Save location: ${cam.saveLocationLabel}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -134,54 +175,100 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsSectionCard(title = "Photo, Video Quality & Filters") {
-                Text("Photo Resolution", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SettingsSectionCard(
+                title = "Photo, Video Quality & Filters"
+            ) {
+                Text(
+                    "Photo Resolution",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     PhotoResolutionOption.entries.forEachIndexed { index, res ->
                         SegmentedButton(
                             selected = cam.photoResolution == res,
-                            onClick = { viewModel.setPhotoResolution(res) },
-                            shape = SegmentedButtonDefaults.itemShape(index, PhotoResolutionOption.entries.size),
+                            onClick = {
+                                viewModel.setPhotoResolution(res)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                PhotoResolutionOption.entries.size
+                            ),
                         ) {
                             Text(res.label, maxLines = 1)
                         }
                     }
                 }
 
-                Text("Video Resolution", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Video Resolution",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     VideoQualityOption.entries.forEachIndexed { index, quality ->
                         SegmentedButton(
                             selected = cam.videoQuality == quality,
-                            onClick = { viewModel.setVideoQuality(quality) },
-                            shape = SegmentedButtonDefaults.itemShape(index, VideoQualityOption.entries.size),
+                            onClick = {
+                                viewModel.setVideoQuality(quality)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                VideoQualityOption.entries.size
+                            ),
                         ) {
                             Text(quality.name)
                         }
                     }
                 }
 
-                Text("Video Frame Rate", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Video Frame Rate",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     VideoFrameRate.entries.forEachIndexed { index, fps ->
                         SegmentedButton(
                             selected = cam.videoFrameRate == fps,
-                            onClick = { viewModel.setVideoFrameRate(fps) },
-                            shape = SegmentedButtonDefaults.itemShape(index, VideoFrameRate.entries.size),
+                            onClick = {
+                                viewModel.setVideoFrameRate(fps)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                VideoFrameRate.entries.size
+                            ),
                         ) {
                             Text(fps.label)
                         }
                     }
                 }
 
-                Text("Default Filter (${cam.defaultFilter.label})", style = MaterialTheme.typography.labelLarge)
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Default Filter (${cam.defaultFilter.label})",
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     items(CameraFilterPreset.entries.size) { idx ->
                         val preset = CameraFilterPreset.entries[idx]
-                        androidx.compose.material3.FilterChip(
+
+                        FilterChip(
                             selected = cam.defaultFilter == preset,
-                            onClick = { viewModel.setDefaultFilter(preset) },
-                            label = { Text(preset.label) },
+                            onClick = {
+                                viewModel.setDefaultFilter(preset)
+                            },
+                            label = {
+                                Text(preset.label)
+                            },
                         )
                     }
                 }
@@ -191,13 +278,17 @@ fun SettingsScreen(
         item {
             SettingsSectionCard(title = "Storage") {
                 val summary = uiState.storageSummary
+
                 if (summary != null) {
                     Text(
                         text = "Available: ${formatGb(summary.availableBytes)} of ${formatGb(summary.totalBytes)}",
                         style = MaterialTheme.typography.bodyLarge,
                     )
                 } else {
-                    Text("Inspecting device storage...", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Inspecting device storage...",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             }
         }
@@ -222,7 +313,11 @@ fun SettingsScreen(
 
         item {
             SettingsSectionCard(title = "About DWIX Camera") {
-                Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Version ${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+
                 Text(
                     text = "Dwix Labs • Shared DWIX Remote Protocol v${BuildConfig.PROTOCOL_VERSION}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -239,8 +334,13 @@ private fun SettingsSectionCard(
     content: @Composable () -> Unit,
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+        ),
     ) {
         Column(
             modifier = Modifier
@@ -248,7 +348,10 @@ private fun SettingsSectionCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge
+            )
             content()
         }
     }
@@ -263,8 +366,13 @@ private fun NavigationSettingsCard(
 ) {
     Card(
         onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+        ),
     ) {
         Row(
             modifier = Modifier
@@ -273,12 +381,30 @@ private fun NavigationSettingsCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(icon, contentDescription = null, tint = StudioAmber)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = StudioAmber
+            )
+
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null)
+
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null
+            )
         }
     }
 }
@@ -295,11 +421,24 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }
 

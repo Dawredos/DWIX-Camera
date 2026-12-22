@@ -155,6 +155,17 @@ class DeviceConnectivityViewModel @Inject constructor(
         }
     }
 
+    fun setContinuousMonitoringEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cameraSettingsRepository.setContinuousMonitoringEnabled(enabled)
+            feedbackFlow.value = if (enabled) {
+                "Continuous monitoring is ON. A permanent notification will stay visible on this phone while it's active."
+            } else {
+                "Continuous monitoring turned off."
+            }
+        }
+    }
+
     fun syncTelemetryNow() {
         viewModelScope.launch {
             companionRepository.syncTelemetryNow().fold(
