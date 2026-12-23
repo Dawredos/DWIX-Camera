@@ -13,6 +13,7 @@ import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.dwixlabs.camera.MainActivity
@@ -55,15 +56,20 @@ class DwixLinkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.i(TAG, "onStartCommand: pid=${android.os.Process.myPid()} startId=$startId")
         ensureChannel()
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
             buildNotification(stateText(webSocketClient.state.value)),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else 0,
         )
         val state = pairingStore.current
+        Log.i(TAG, "onStartCommand: isPaired=${state.isPaired} keepConnected=${state.keepConnected} relayConfigured=${state.isRelayConfigured}")
         if (!state.isPaired || !state.keepConnected) {
+            Log.w(TAG, "onStartCommand: pairing/keepConnected false -> stopSelf (service will NOT run)")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -96,6 +102,7 @@ class DwixLinkService : Service() {
         // Notifikasi ikut menampilkan status koneksi, jadi mudah dicek dari luar aplikasi.
         scope.launch {
             webSocketClient.state.collect { socketState ->
+                Log.i(TAG, "socket state changed -> $socketState")
                 runCatching {
                     getSystemService(NotificationManager::class.java)
                         ?.notify(NOTIFICATION_ID, buildNotification(stateText(socketState)))
@@ -139,6 +146,7 @@ class DwixLinkService : Service() {
 
     /** Dipanggil saat pengguna menggeser aplikasi dari recent apps: pastikan koneksi tetap dijaga. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.w(TAG, "onTaskRemoved: pid=${android.os.Process.myPid()} isLinkWanted=${isLinkWanted()}")
         if (workStarted) scope.launch { runCatching { repository.ensureConnected() } }
         // Cadangan bila HP mematikan service ini setelah aplikasi digeser dari recent apps.
         if (isLinkWanted()) LinkRestartScheduler.schedule(this, 2_000L)
@@ -170,6 +178,7 @@ class DwixLinkService : Service() {
     }
 
     override fun onDestroy() {
+        Log.w(TAG, "onDestroy: pid=${android.os.Process.myPid()} isLinkWanted=${isLinkWanted()}")
         networkCallback?.let { cb ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
@@ -198,7 +207,7 @@ class DwixLinkService : Service() {
             .setSmallIcon(R.drawable.ic_dwix_camera_launcher)
             .setContentTitle("DWIX Camera aktif di latar belakang")
             .setContentText("$statusText • ketuk untuk membuka")
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
@@ -209,11 +218,12 @@ class DwixLinkService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = getSystemService(NotificationManager::class.java) ?: return
         mgr.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Koneksi Controller", NotificationManager.IMPORTANCE_MIN),
+            NotificationChannel(CHANNEL_ID, "Koneksi Controller", NotificationManager.IMPORTANCE_LOW),
         )
     }
 
     private companion object {
+        const val TAG = "DwixLinkService"
         const val CHANNEL_ID = "dwix_link"
         const val NOTIFICATION_ID = 4400
         const val WATCHDOG_INTERVAL_MS = 60_000L

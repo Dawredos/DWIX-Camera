@@ -314,6 +314,7 @@ fun DeviceConnectivityScreen(
 
                     if (pairing?.isPaired == true && pairing.keepConnected) {
                         BackgroundReliabilityRow()
+                        CompanionAssociationRow()
                     }
                 }
             }
