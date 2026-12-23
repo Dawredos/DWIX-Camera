@@ -1,11 +1,6 @@
 package com.dwixlabs.camera.feature.connectivity
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,7 +20,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.dwixlabs.camera.core.service.BackgroundReliability
-import com.dwixlabs.camera.core.service.CompanionLinkManager
 
 /**
  * Agar koneksi ke Controller tetap hidup (termasuk setelah restart), HP tidak boleh
@@ -74,66 +68,6 @@ fun BackgroundReliabilityRow(modifier: Modifier = Modifier) {
             }) {
                 Text("Autostart settings")
             }
-        }
-    }
-}
-
-/**
- * Jalur resmi Android (CompanionDeviceManager, API 33+) supaya DwixLinkService dikecualikan dari
- * pembatasan baterai latar belakang -- mekanisme yang sama yang dipakai aplikasi companion
- * smartwatch/earbud. Satu kali setup, menampilkan dialog konfirmasi sistem.
- */
-@Composable
-fun CompanionAssociationRow(modifier: Modifier = Modifier) {
-    if (!CompanionLinkManager.isSupported()) return
-    val context = LocalContext.current
-
-    var associated by remember {
-        mutableStateOf(CompanionLinkManager.hasActiveAssociation(context))
-    }
-    var errorText by remember { mutableStateOf<String?>(null) }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        associated = CompanionLinkManager.hasActiveAssociation(context)
-    }
-
-    val launcher: ActivityResultLauncher<IntentSenderRequest> = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            associated = CompanionLinkManager.hasActiveAssociation(context)
-        } else {
-            errorText = "Pendaftaran dibatalkan."
-        }
-    }
-
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Companion device link (disarankan)", style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = if (associated) {
-                "Terdaftar sebagai companion device -- lapisan tambahan ini aktif menjaga koneksi walau aplikasi digeser dari Recent apps."
-            } else {
-                "Daftarkan aplikasi ini sebagai companion device (jalur resmi Android, sama seperti aplikasi smartwatch) " +
-                    "supaya lebih tahan terhadap pembatasan baterai saat digeser dari Recent apps."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (!associated) {
-            FilledTonalButton(onClick = {
-                errorText = null
-                CompanionLinkManager.requestAssociation(
-                    context = context,
-                    onPendingIntentSender = { sender ->
-                        launcher.launch(IntentSenderRequest.Builder(sender).build())
-                    },
-                    onAssociationCreated = { associated = true },
-                    onFailure = { error -> errorText = error?.toString() ?: "Gagal mendaftar." },
-                )
-            }) { Text("Daftarkan sebagai companion device") }
-        }
-        errorText?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
     }
 }

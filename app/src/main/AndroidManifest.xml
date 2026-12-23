@@ -39,16 +39,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
-    <!-- CompanionDeviceManager (self-managed, API 33+): izin "normal", auto-granted saat install,
-         berlaku selama ada asosiasi companion device aktif (lihat CompanionLinkManager.kt /
-         CompanionAssociationRow). Jalur resmi untuk app yang menjaga koneksi terus-menerus ke
-         perangkat lain, dikecualikan dari pembatasan baterai latar belakang. -->
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_SELF_MANAGED" />
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_RUN_IN_BACKGROUND" />
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_USE_DATA_IN_BACKGROUND" />
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
-    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
-
     <application
         android:name=".DwixCameraApplication"
         android:allowBackup="false"
