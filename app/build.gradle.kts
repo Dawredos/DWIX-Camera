@@ -138,6 +138,12 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.navigation.compose)
 
+    // Cadangan penyalaan ulang DwixLinkService: WorkManager bertahan dari kasus AlarmManager
+    // ikut dibatalkan OEM (mis. force-stop ringan saat app digeser dari recent apps).
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
+
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)

@@ -45,6 +45,12 @@ fun BackgroundReliabilityRow(modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Text(
+            text = "If the Controller shows this phone Offline after you swipe the app away from Recent apps, " +
+                "turn on Autostart for DWIX Camera and lock the app in Recent apps (hold its card, tap the lock).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!unrestricted) {
                 FilledTonalButton(onClick = {
@@ -55,8 +61,12 @@ fun BackgroundReliabilityRow(modifier: Modifier = Modifier) {
                     }
                 }) { Text("Allow background") }
             }
-            TextButton(onClick = { context.startActivity(BackgroundReliability.appDetailsIntent(context)) }) {
-                Text("App settings (Autostart)")
+            TextButton(onClick = {
+                if (!BackgroundReliability.openOemAutostartSettings(context)) {
+                    context.startActivity(BackgroundReliability.appDetailsIntent(context))
+                }
+            }) {
+                Text("Autostart settings")
             }
         }
     }

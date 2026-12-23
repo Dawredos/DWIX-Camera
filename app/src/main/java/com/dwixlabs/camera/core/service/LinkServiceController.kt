@@ -13,7 +13,13 @@ object LinkServiceController {
             val intent = Intent(app, DwixLinkService::class.java)
             if (state.isPaired && state.keepConnected && state.isRelayConfigured) {
                 ContextCompat.startForegroundService(app, intent)
+                LinkRestartScheduler.schedule(app, LinkRestartScheduler.HEARTBEAT_MS)
+                // Cadangan: jalan lewat WorkManager tiap 15 menit kalau alarm di atas sempat
+                // dibatalkan sistem/OEM. Tidak menggantikan alarm, hanya jaring pengaman.
+                LinkHeartbeatWorker.ensureScheduled(app)
             } else {
+                LinkRestartScheduler.cancel(app)
+                LinkHeartbeatWorker.cancel(app)
                 app.stopService(intent)
             }
         }

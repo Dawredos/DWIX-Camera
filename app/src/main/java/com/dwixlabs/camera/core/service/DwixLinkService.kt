@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.dwixlabs.camera.MainActivity
@@ -49,6 +50,7 @@ class DwixLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var workStarted = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,7 +59,7 @@ class DwixLinkService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification(),
+            buildNotification(stateText(webSocketClient.state.value)),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
         val state = pairingStore.current
@@ -90,6 +92,69 @@ class DwixLinkService : Service() {
             }
         }
         registerNetworkCallback()
+
+        // Notifikasi ikut menampilkan status koneksi, jadi mudah dicek dari luar aplikasi.
+        scope.launch {
+            webSocketClient.state.collect { socketState ->
+                runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        ?.notify(NOTIFICATION_ID, buildNotification(stateText(socketState)))
+                }
+            }
+        }
+
+        // CPU yang tidur saat layar mati menunda ping WebSocket sampai koneksi diputus operator/router.
+        // Wake lock parsial dipegang kecuali pada mode hemat daya.
+        scope.launch {
+            preferences.companionSettings.collect { settings ->
+                if (settings.operatingMode == OperatingMode.POWER_SAVING) releaseWakeLock() else acquireWakeLock()
+            }
+        }
+
+        // Penjaga: bila socket terputus permanen (mis. ditutup relay lalu berhenti mencoba), sambungkan lagi.
+        scope.launch {
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                if (webSocketClient.state.value == AgentSocketState.DISCONNECTED) {
+                    runCatching { repository.ensureConnected() }
+                }
+            }
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        wakeLock = getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DwixCamera:ControllerLink")
+            ?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
+    }
+
+    /** Dipanggil saat pengguna menggeser aplikasi dari recent apps: pastikan koneksi tetap dijaga. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (workStarted) scope.launch { runCatching { repository.ensureConnected() } }
+        // Cadangan bila HP mematikan service ini setelah aplikasi digeser dari recent apps.
+        if (isLinkWanted()) LinkRestartScheduler.schedule(this, 2_000L)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun isLinkWanted(): Boolean {
+        val s = pairingStore.current
+        return s.isPaired && s.keepConnected && s.isRelayConfigured
+    }
+
+    private fun stateText(state: AgentSocketState): String = when (state) {
+        AgentSocketState.CONNECTED -> "Tersambung ke Controller"
+        AgentSocketState.CONNECTING, AgentSocketState.RECONNECTING -> "Menyambung ulang ke Controller…"
+        AgentSocketState.DISCONNECTED -> "Terputus, mencoba lagi"
+        AgentSocketState.UNCONFIGURED -> "Alamat relay belum diatur"
     }
 
     private fun registerNetworkCallback() {
@@ -109,6 +174,9 @@ class DwixLinkService : Service() {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
+        releaseWakeLock()
+        // Ikut mati padahal koneksi masih diinginkan (bukan karena unpair / "Keep connected" dimatikan): nyalakan lagi.
+        if (isLinkWanted()) LinkRestartScheduler.schedule(this, 5_000L)
         scope.cancel()
         super.onDestroy()
     }
@@ -119,7 +187,7 @@ class DwixLinkService : Service() {
         OperatingMode.REAL_TIME -> 15L
     } * 60_000L
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(statusText: String): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -128,8 +196,8 @@ class DwixLinkService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_dwix_camera_launcher)
-            .setContentTitle("DWIX Camera tersambung ke Controller")
-            .setContentText("Ketuk untuk membuka. Matikan di Device Connectivity.")
+            .setContentTitle("DWIX Camera aktif di latar belakang")
+            .setContentText("$statusText • ketuk untuk membuka")
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOngoing(true)
             .setSilent(true)
@@ -148,5 +216,6 @@ class DwixLinkService : Service() {
     private companion object {
         const val CHANNEL_ID = "dwix_link"
         const val NOTIFICATION_ID = 4400
+        const val WATCHDOG_INTERVAL_MS = 60_000L
     }
 }
